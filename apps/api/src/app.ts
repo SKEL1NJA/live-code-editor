@@ -1,11 +1,14 @@
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
+import websocket from "@fastify/websocket";
 import type { PrismaClient } from "@prisma/client";
 import Fastify from "fastify";
 import type { Env } from "./config/env.js";
 import { HttpError } from "./lib/http-error.js";
 import { registerAuthRoutes } from "./modules/auth/auth.routes.js";
 import { AuthService } from "./modules/auth/auth.service.js";
+import { CollabManager } from "./modules/collab/collab.manager.js";
+import { registerCollabRoutes } from "./modules/collab/collab.routes.js";
 import { registerFilesRoutes } from "./modules/files/files.routes.js";
 import { FilesService } from "./modules/files/files.service.js";
 import { registerRoomsRoutes } from "./modules/rooms/rooms.routes.js";
@@ -31,6 +34,11 @@ export async function buildApp(options: BuildAppOptions) {
   });
 
   await app.register(cookie);
+  await app.register(websocket, {
+    options: {
+      maxPayload: 1024 * 1024,
+    },
+  });
 
   registerPrisma(app, prisma);
 
@@ -72,9 +80,20 @@ export async function buildApp(options: BuildAppOptions) {
 
   app.get("/health", async () => ({ status: "ok" }));
 
+  const collabManager = new CollabManager();
+  app.addHook("onClose", async () => {
+    collabManager.closeAll();
+  });
+
   const authService = new AuthService(app.prisma, env.SESSION_TTL_DAYS);
-  const roomsService = new RoomsService(app.prisma);
-  const filesService = new FilesService(app.prisma, roomsService);
+  const roomsService = new RoomsService(app.prisma, {
+    onMemberRoleUpdated: (roomId, userId, role) =>
+      collabManager.updateRoomMemberRole(roomId, userId, role),
+    onMemberRemoved: (roomId, userId) => collabManager.revokeRoomMember(roomId, userId),
+  });
+  const filesService = new FilesService(app.prisma, roomsService, {
+    onFileDeleted: (fileId) => collabManager.closeFileConnections(fileId),
+  });
 
   await registerAuthRoutes(app, {
     authService,
@@ -82,6 +101,7 @@ export async function buildApp(options: BuildAppOptions) {
   });
   await registerRoomsRoutes(app, { authService, roomsService });
   await registerFilesRoutes(app, { authService, filesService });
+  await registerCollabRoutes(app, { authService, roomsService, collabManager });
 
   return app;
 }
