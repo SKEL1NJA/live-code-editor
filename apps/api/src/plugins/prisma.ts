@@ -7,11 +7,17 @@ declare module "fastify" {
   }
 }
 
-export function registerPrisma(app: FastifyInstance, prismaClient?: PrismaClient) {
+export function registerPrisma(
+  app: FastifyInstance,
+  prismaClient?: PrismaClient,
+  options: { autoDisconnect?: boolean } = {}
+) {
   const prisma = prismaClient ?? new PrismaClient();
   app.decorate("prisma", prisma);
 
-  app.addHook("onClose", async () => {
-    await prisma.$disconnect();
-  });
+  if (options.autoDisconnect !== false) {
+    app.addHook("onClose", async () => {
+      await prisma.$disconnect();
+    });
+  }
 }

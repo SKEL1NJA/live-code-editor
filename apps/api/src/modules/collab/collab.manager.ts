@@ -5,9 +5,13 @@ import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import type { CollabPersistence } from "./collab.persistence.js";
 
 export const MESSAGE_SYNC = 0;
 export const MESSAGE_AWARENESS = 1;
+
+const PERSISTENCE_ORIGIN = Symbol("persistence");
+const DEFAULT_SAVE_DEBOUNCE_MS = 1000;
 
 export interface ConnectionContext {
   roomId: string;
@@ -15,6 +19,11 @@ export interface ConnectionContext {
   userId: string;
   displayName: string;
   role: RoomRole;
+}
+
+export interface CollabManagerOptions {
+  persistence?: CollabPersistence;
+  saveDebounceMs?: number;
 }
 
 interface ClientConnection {
@@ -31,6 +40,10 @@ interface ActiveDoc {
   doc: Y.Doc;
   awareness: awarenessProtocol.Awareness;
   connections: Map<WebSocket, ClientConnection>;
+  dirty: boolean;
+  deleted: boolean;
+  saveTimer: NodeJS.Timeout | null;
+  saveInFlight: Promise<void> | null;
 }
 
 function canWrite(role: RoomRole): boolean {
@@ -45,9 +58,20 @@ function sendBinary(socket: WebSocket, payload: Uint8Array) {
 
 export class CollabManager {
   private readonly docs = new Map<string, ActiveDoc>();
+  private readonly loadingDocs = new Map<string, Promise<ActiveDoc>>();
+  private readonly persistence?: CollabPersistence;
+  private readonly saveDebounceMs: number;
+  private shuttingDown = false;
+
+  constructor(options: CollabManagerOptions = {}) {
+    this.persistence = options.persistence;
+    this.saveDebounceMs = options.saveDebounceMs ?? DEFAULT_SAVE_DEBOUNCE_MS;
+  }
 
   attachConnection(socket: WebSocket, ctx: ConnectionContext) {
-    const active = this.getOrCreateDoc(ctx.roomId, ctx.fileId);
+    const pendingMessages: Uint8Array[] = [];
+    let closedBeforeReady = false;
+    let activeDoc: ActiveDoc | null = null;
 
     const conn: ClientConnection = {
       socket,
@@ -57,38 +81,78 @@ export class CollabManager {
       controlledClientIds: new Set<number>(),
     };
 
-    active.connections.set(socket, conn);
-
     socket.on("message", (raw: Buffer | ArrayBuffer | Buffer[]) => {
       const data = this.normalizeMessage(raw);
       if (!data) {
         return;
       }
-      this.handleMessage(active, conn, data);
+      if (!activeDoc) {
+        pendingMessages.push(data);
+        return;
+      }
+      this.handleMessage(activeDoc, conn, data);
     });
 
     socket.on("close", () => {
-      this.handleDisconnect(active, conn);
+      if (this.shuttingDown) {
+        return;
+      }
+      if (!activeDoc) {
+        closedBeforeReady = true;
+        return;
+      }
+      void this.handleDisconnect(activeDoc, conn);
     });
 
-    const syncEncoder = encoding.createEncoder();
-    encoding.writeVarUint(syncEncoder, MESSAGE_SYNC);
-    syncProtocol.writeSyncStep1(syncEncoder, active.doc);
-    sendBinary(socket, encoding.toUint8Array(syncEncoder));
+    void this.getOrLoadDoc(ctx.roomId, ctx.fileId)
+      .then((loaded) => {
+        if (closedBeforeReady || socket.readyState !== socket.OPEN) {
+          if (loaded.connections.size === 0) {
+            void this.cleanupDoc(loaded);
+          }
+          return;
+        }
 
-    const existingStates = active.awareness.getStates();
-    if (existingStates.size > 0) {
-      const awarenessEncoder = encoding.createEncoder();
-      encoding.writeVarUint(awarenessEncoder, MESSAGE_AWARENESS);
-      encoding.writeVarUint8Array(
-        awarenessEncoder,
-        awarenessProtocol.encodeAwarenessUpdate(
-          active.awareness,
-          Array.from(existingStates.keys())
-        )
-      );
-      sendBinary(socket, encoding.toUint8Array(awarenessEncoder));
+        activeDoc = loaded;
+        loaded.connections.set(socket, conn);
+
+        const syncEncoder = encoding.createEncoder();
+        encoding.writeVarUint(syncEncoder, MESSAGE_SYNC);
+        syncProtocol.writeSyncStep1(syncEncoder, loaded.doc);
+        sendBinary(socket, encoding.toUint8Array(syncEncoder));
+
+        const existingStates = loaded.awareness.getStates();
+        if (existingStates.size > 0) {
+          const awarenessEncoder = encoding.createEncoder();
+          encoding.writeVarUint(awarenessEncoder, MESSAGE_AWARENESS);
+          encoding.writeVarUint8Array(
+            awarenessEncoder,
+            awarenessProtocol.encodeAwarenessUpdate(
+              loaded.awareness,
+              Array.from(existingStates.keys())
+            )
+          );
+          sendBinary(socket, encoding.toUint8Array(awarenessEncoder));
+        }
+
+        for (const buffered of pendingMessages) {
+          this.handleMessage(loaded, conn, buffered);
+        }
+        pendingMessages.length = 0;
+      })
+      .catch(() => {
+        if (socket.readyState === socket.OPEN) {
+          socket.close(1011, "Failed to load document");
+        }
+      });
+  }
+
+  getLiveContent(fileId: string): string | null {
+    const active = this.docs.get(fileId);
+    if (!active || active.deleted) {
+      return null;
     }
+    return active.doc.getText("content").toString();
   }
 
   updateRoomMemberRole(roomId: string, userId: string, newRole: RoomRole) {
@@ -138,13 +202,30 @@ export class CollabManager {
     if (!active) {
       return;
     }
+    active.deleted = true;
+    active.dirty = false;
+    if (active.saveTimer) {
+      clearTimeout(active.saveTimer);
+      active.saveTimer = null;
+    }
     for (const conn of active.connections.values()) {
       conn.socket.close(4404, "File deleted");
     }
   }
 
-  closeAll() {
+  async flushAll(): Promise<void> {
+    const flushes = Array.from(this.docs.values()).map((active) => this.flushDoc(active));
+    await Promise.all(flushes);
+  }
+
+  async closeAll(): Promise<void> {
+    this.shuttingDown = true;
+    await this.flushAll();
     for (const active of this.docs.values()) {
+      if (active.saveTimer) {
+        clearTimeout(active.saveTimer);
+        active.saveTimer = null;
+      }
       for (const conn of active.connections.values()) {
         conn.socket.close(1001, "Server shutting down");
       }
@@ -158,13 +239,40 @@ export class CollabManager {
     return this.docs.size;
   }
 
-  private getOrCreateDoc(roomId: string, fileId: string): ActiveDoc {
+  private async getOrLoadDoc(roomId: string, fileId: string): Promise<ActiveDoc> {
     const existing = this.docs.get(fileId);
     if (existing) {
       return existing;
     }
 
+    const inFlight = this.loadingDocs.get(fileId);
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const loadPromise = this.createAndHydrateDoc(roomId, fileId).finally(() => {
+      this.loadingDocs.delete(fileId);
+    });
+    this.loadingDocs.set(fileId, loadPromise);
+    return loadPromise;
+  }
+
+  private async createAndHydrateDoc(roomId: string, fileId: string): Promise<ActiveDoc> {
     const doc = new Y.Doc();
+
+    if (this.persistence) {
+      const persisted = await this.persistence.loadFileState(fileId);
+      if (persisted) {
+        if (persisted.yjsState && persisted.yjsState.byteLength > 0) {
+          Y.applyUpdate(doc, persisted.yjsState, PERSISTENCE_ORIGIN);
+        } else if (persisted.content.length > 0) {
+          doc.transact(() => {
+            doc.getText("content").insert(0, persisted.content);
+          }, PERSISTENCE_ORIGIN);
+        }
+      }
+    }
+
     const awareness = new awarenessProtocol.Awareness(doc);
     awareness.setLocalState(null);
 
@@ -174,9 +282,22 @@ export class CollabManager {
       doc,
       awareness,
       connections: new Map(),
+      dirty: false,
+      deleted: false,
+      saveTimer: null,
+      saveInFlight: null,
     };
 
     doc.on("update", (update: Uint8Array, origin: unknown) => {
+      if (origin === PERSISTENCE_ORIGIN) {
+        return;
+      }
+
+      if (!active.deleted) {
+        active.dirty = true;
+        this.scheduleSave(active);
+      }
+
       const encoder = encoding.createEncoder();
       encoding.writeVarUint(encoder, MESSAGE_SYNC);
       syncProtocol.writeUpdate(encoder, update);
@@ -231,6 +352,50 @@ export class CollabManager {
     return active;
   }
 
+  private scheduleSave(active: ActiveDoc) {
+    if (!this.persistence || active.deleted) {
+      return;
+    }
+    if (active.saveTimer) {
+      clearTimeout(active.saveTimer);
+    }
+    active.saveTimer = setTimeout(() => {
+      active.saveTimer = null;
+      void this.flushDoc(active);
+    }, this.saveDebounceMs);
+  }
+
+  private async flushDoc(active: ActiveDoc): Promise<void> {
+    if (!this.persistence || active.deleted) {
+      return;
+    }
+
+    if (active.saveTimer) {
+      clearTimeout(active.saveTimer);
+      active.saveTimer = null;
+    }
+
+    if (active.saveInFlight) {
+      await active.saveInFlight;
+    }
+
+    while (active.dirty && !active.deleted) {
+      active.dirty = false;
+      const content = active.doc.getText("content").toString();
+      const yjsState = Y.encodeStateAsUpdate(active.doc);
+
+      const writePromise = this.persistence.saveFileState(active.fileId, content, yjsState);
+      active.saveInFlight = writePromise;
+      try {
+        await writePromise;
+      } finally {
+        if (active.saveInFlight === writePromise) {
+          active.saveInFlight = null;
+        }
+      }
+    }
+  }
+
   private handleMessage(active: ActiveDoc, conn: ClientConnection, data: Uint8Array) {
     try {
       const decoder = decoding.createDecoder(data);
@@ -276,7 +441,7 @@ export class CollabManager {
     }
   }
 
-  private handleDisconnect(active: ActiveDoc, conn: ClientConnection) {
+  private async handleDisconnect(active: ActiveDoc, conn: ClientConnection) {
     active.connections.delete(conn.socket);
 
     if (conn.controlledClientIds.size > 0) {
@@ -289,6 +454,20 @@ export class CollabManager {
     }
 
     if (active.connections.size === 0) {
+      await this.cleanupDoc(active);
+    }
+  }
+
+  private async cleanupDoc(active: ActiveDoc) {
+    await this.flushDoc(active);
+    if (active.connections.size > 0) {
+      return;
+    }
+    if (active.saveTimer) {
+      clearTimeout(active.saveTimer);
+      active.saveTimer = null;
+    }
+    if (this.docs.get(active.fileId) === active) {
       active.awareness.destroy();
       active.doc.destroy();
       this.docs.delete(active.fileId);

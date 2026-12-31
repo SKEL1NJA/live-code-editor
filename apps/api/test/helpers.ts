@@ -2,12 +2,18 @@ import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/app.js";
 import { loadEnv } from "../src/config/env.js";
 
-export async function createTestApp(): Promise<FastifyInstance> {
+export async function createTestApp(
+  options: { collabSaveDebounceMs?: number } = {}
+): Promise<FastifyInstance> {
   const env = loadEnv({
     ...process.env,
     NODE_ENV: "test",
   });
-  const app = await buildApp({ env, logger: false });
+  const app = await buildApp({
+    env,
+    logger: false,
+    collabSaveDebounceMs: options.collabSaveDebounceMs,
+  });
   await app.ready();
   return app;
 }

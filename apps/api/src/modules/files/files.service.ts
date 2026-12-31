@@ -15,6 +15,7 @@ const FILE_SELECT = {
 
 export interface FileLifecycleHooks {
   onFileDeleted?: (fileId: string) => void;
+  getLiveContent?: (fileId: string) => string | null;
 }
 
 export class FilesService {
@@ -57,7 +58,10 @@ export class FilesService {
       throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
     }
 
-    return file;
+    const liveContent = this.hooks.getLiveContent?.(fileId);
+    return liveContent !== null && liveContent !== undefined
+      ? { ...file, content: liveContent }
+      : file;
   }
 
   async renameFile(roomId: string, userId: string, fileId: string, input: RenameFileInput) {

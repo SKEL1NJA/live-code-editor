@@ -8,6 +8,7 @@ import { HttpError } from "./lib/http-error.js";
 import { registerAuthRoutes } from "./modules/auth/auth.routes.js";
 import { AuthService } from "./modules/auth/auth.service.js";
 import { CollabManager } from "./modules/collab/collab.manager.js";
+import { PrismaCollabPersistence } from "./modules/collab/collab.persistence.js";
 import { registerCollabRoutes } from "./modules/collab/collab.routes.js";
 import { registerFilesRoutes } from "./modules/files/files.routes.js";
 import { FilesService } from "./modules/files/files.service.js";
@@ -19,10 +20,11 @@ export interface BuildAppOptions {
   env: Env;
   prisma?: PrismaClient;
   logger?: boolean;
+  collabSaveDebounceMs?: number;
 }
 
 export async function buildApp(options: BuildAppOptions) {
-  const { env, prisma, logger = env.NODE_ENV !== "test" } = options;
+  const { env, prisma, logger = env.NODE_ENV !== "test", collabSaveDebounceMs } = options;
 
   const app = Fastify({ logger });
 
@@ -40,7 +42,15 @@ export async function buildApp(options: BuildAppOptions) {
     },
   });
 
-  registerPrisma(app, prisma);
+  let collabManager: CollabManager | null = null;
+  registerPrisma(app, prisma, { autoDisconnect: false });
+
+  app.addHook("onClose", async () => {
+    if (collabManager) {
+      await collabManager.closeAll();
+    }
+    await app.prisma.$disconnect();
+  });
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof HttpError) {
@@ -80,9 +90,10 @@ export async function buildApp(options: BuildAppOptions) {
 
   app.get("/health", async () => ({ status: "ok" }));
 
-  const collabManager = new CollabManager();
-  app.addHook("onClose", async () => {
-    collabManager.closeAll();
+  const persistence = new PrismaCollabPersistence(app.prisma);
+  collabManager = new CollabManager({
+    persistence,
+    saveDebounceMs: collabSaveDebounceMs,
   });
 
   const authService = new AuthService(app.prisma, env.SESSION_TTL_DAYS);
@@ -93,6 +104,7 @@ export async function buildApp(options: BuildAppOptions) {
   });
   const filesService = new FilesService(app.prisma, roomsService, {
     onFileDeleted: (fileId) => collabManager.closeFileConnections(fileId),
+    getLiveContent: (fileId) => collabManager.getLiveContent(fileId),
   });
 
   await registerAuthRoutes(app, {
