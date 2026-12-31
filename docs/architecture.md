@@ -45,6 +45,9 @@ Yjs solves both issues using a **CRDT (Conflict-free Replicated Data Type)**:
 
 ```text
 live-code-editor/
+├── .github/
+│   └── workflows/
+│       └── ci.yml                 # Automated typecheck, tests, and builds on main pushes/PRs
 ├── docs/                          # Architecture, schema, API contract, milestones
 ├── docker/
 │   ├── docker-compose.yml         # Local PostgreSQL for development and tests
