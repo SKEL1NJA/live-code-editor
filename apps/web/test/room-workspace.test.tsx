@@ -347,11 +347,124 @@ describe("RoomWorkspace", () => {
     render(<App />);
 
     const run = await screen.findByRole("button", { name: /^run$/i });
+    const review = screen.getByRole("button", { name: /^review$/i });
     expect(run).toBeDisabled();
+    expect(review).toBeDisabled();
     expect(screen.getByText("Read-only")).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /new file/i })
     ).not.toBeInTheDocument();
+  });
+
+  it("requests an AI code review, renders sorted line-linked comments, and supports clearing and tab switching", async () => {
+    const user = userEvent.setup();
+    mockApi({
+      "GET /api/auth/me": () => jsonResponse(200, { user: USER }),
+      [`GET /api/rooms/${ROOM_ID}`]: () => jsonResponse(200, roomDetail("EDITOR")),
+      [`POST /api/rooms/${ROOM_ID}/files/${FILE_ID}/review`]: () =>
+        jsonResponse(200, {
+          summary: "Found two issues in main.py.",
+          comments: [
+            {
+              line: 8,
+              severity: "warning",
+              category: "logic",
+              message: "Loop may skip the final item.",
+              suggestion: "Include the final index.",
+            },
+            {
+              line: 2,
+              severity: "error",
+              category: "security",
+              message: "SQL query uses string interpolation.",
+              suggestion: "Use parameterized placeholders.",
+            },
+          ],
+          model: "gemini-flash-lite-latest",
+          durationMs: 412,
+        }),
+    });
+    window.history.pushState({}, "", fileUrl);
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /^review$/i }));
+
+    expect(
+      await screen.findByRole("heading", { name: /^ai review$/i })
+    ).toBeInTheDocument();
+    expect(screen.getByText("Found two issues in main.py.")).toBeInTheDocument();
+    expect(screen.getByText("2 issues")).toBeInTheDocument();
+    expect(screen.getByText("412 ms")).toBeInTheDocument();
+    expect(screen.getByText("gemini-flash-lite-latest")).toBeInTheDocument();
+
+    const list = screen.getByRole("list", { name: /review comments/i });
+    const lineButtons = within(list).getAllByRole("button", { name: /^line \d+$/i });
+    expect(lineButtons.map((b) => b.textContent)).toEqual(["Line 2", "Line 8"]);
+    expect(
+      within(list).getByText("SQL query uses string interpolation.")
+    ).toBeInTheDocument();
+    expect(
+      within(list).getByText("Use parameterized placeholders.")
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /^output$/i }));
+    expect(screen.getByRole("heading", { name: /^output$/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /ai review/i }));
+    await user.click(screen.getByRole("button", { name: /^clear$/i }));
+    expect(
+      screen.getByText(/press review to analyze this file/i)
+    ).toBeInTheDocument();
+  });
+
+  it("shows clear error messages when AI review is rate-limited, unconfigured, or times out", async () => {
+    const user = userEvent.setup();
+    let attempt = 0;
+    mockApi({
+      "GET /api/auth/me": () => jsonResponse(200, { user: USER }),
+      [`GET /api/rooms/${ROOM_ID}`]: () => jsonResponse(200, roomDetail("OWNER")),
+      [`POST /api/rooms/${ROOM_ID}/files/${FILE_ID}/review`]: () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return jsonResponse(429, {
+            error: {
+              code: "RATE_LIMITED",
+              message: "Too many code review requests",
+            },
+          });
+        }
+        if (attempt === 2) {
+          return jsonResponse(503, {
+            error: {
+              code: "REVIEW_UNAVAILABLE",
+              message: "AI code review is not configured on this server.",
+            },
+          });
+        }
+        return jsonResponse(504, {
+          error: {
+            code: "REVIEW_TIMEOUT",
+            message: "AI code review timed out.",
+          },
+        });
+      },
+    });
+    window.history.pushState({}, "", fileUrl);
+
+    render(<App />);
+    const reviewBtn = await screen.findByRole("button", { name: /^review$/i });
+
+    await user.click(reviewBtn);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /requesting code reviews too often/i
+    );
+
+    await user.click(reviewBtn);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/GEMINI_API_KEY/i);
+
+    await user.click(reviewBtn);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/timed out/i);
   });
 
   it("creates a file and opens it in the split workspace", async () => {

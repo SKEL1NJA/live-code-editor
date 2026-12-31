@@ -50,12 +50,18 @@ const layoutTheme = EditorView.theme({
   },
 });
 
+export interface LineJumpTarget {
+  line: number;
+  nonce: number;
+}
+
 interface CodeEditorProps {
   ytext: Y.Text;
   awareness: Awareness;
   language: Language;
   readOnly: boolean;
   dark: boolean;
+  jumpTarget?: LineJumpTarget | null;
 }
 
 export function CodeEditor({
@@ -64,6 +70,7 @@ export function CodeEditor({
   language,
   readOnly,
   dark,
+  jumpTarget,
 }: CodeEditorProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -135,6 +142,24 @@ export function CodeEditor({
       ),
     });
   }, [readOnly]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !jumpTarget) {
+      return;
+    }
+    const totalLines = view.state.doc.lines;
+    if (totalLines < 1) {
+      return;
+    }
+    const clampedLine = Math.min(Math.max(1, jumpTarget.line), totalLines);
+    const lineInfo = view.state.doc.line(clampedLine);
+    view.dispatch({
+      selection: { anchor: lineInfo.from },
+      effects: EditorView.scrollIntoView(lineInfo.from, { y: "center" }),
+    });
+    view.focus();
+  }, [jumpTarget]);
 
   return (
     <div

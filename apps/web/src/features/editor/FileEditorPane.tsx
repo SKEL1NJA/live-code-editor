@@ -14,9 +14,15 @@ import { filesApi } from "../../lib/files-api";
 import type { RoomFileSummary } from "../../lib/rooms-api";
 import { useAuth } from "../auth/auth-context";
 import { useTheme } from "../theme/theme-context";
+import type { LineJumpTarget } from "./CodeEditor";
 import { ConnectionBadge, PresenceBar } from "./EditorChrome";
 import { FileSwitcher } from "./FileSwitcher";
-import { OutputPanel, type RunState } from "./OutputPanel";
+import {
+  OutputPanel,
+  type PanelTab,
+  type ReviewState,
+  type RunState,
+} from "./OutputPanel";
 import { useCollab } from "./use-collab";
 
 const LazyCodeEditor = lazy(() =>
@@ -52,6 +58,37 @@ function describeRunError(err: unknown): string {
     return err.message;
   }
   return "Could not run your code right now.";
+}
+
+function describeReviewError(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 0) {
+      return err.message;
+    }
+    if (err.status === 429) {
+      return "You are requesting code reviews too often. Wait a minute and try again.";
+    }
+    if (err.status === 403) {
+      return "Your role in this room does not allow requesting code reviews.";
+    }
+    if (err.status === 413) {
+      return "This file is too large for AI code review (limit: 100,000 characters).";
+    }
+    if (err.status === 503) {
+      if (err.code === "REVIEW_UNAVAILABLE") {
+        return "AI code review is not configured on the server. Set GEMINI_API_KEY in .env.";
+      }
+      return "The AI review model is temporarily overloaded. Try again in a moment.";
+    }
+    if (err.status === 504) {
+      return "AI code review timed out. Please try again.";
+    }
+    if (err.status >= 500) {
+      return "AI code review failed on the server. Please try again.";
+    }
+    return err.message;
+  }
+  return "Could not review your code right now.";
 }
 
 function GonePanel({
@@ -107,6 +144,9 @@ export function FileEditorPane({
   });
 
   const [run, setRun] = useState<RunState>({ phase: "idle" });
+  const [review, setReview] = useState<ReviewState>({ phase: "idle" });
+  const [activeTab, setActiveTab] = useState<PanelTab>("output");
+  const [jumpTarget, setJumpTarget] = useState<LineJumpTarget | null>(null);
   const [stdin, setStdin] = useState("");
   const [leftPercent, setLeftPercent] = useState(DEFAULT_LEFT_PCT);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
@@ -159,6 +199,7 @@ export function FileEditorPane({
     if (run.phase === "running") {
       return;
     }
+    setActiveTab("output");
     setRun({ phase: "running" });
     try {
       const result = await filesApi.execute(roomId, file.id, {
@@ -172,6 +213,28 @@ export function FileEditorPane({
       }
       setRun({ phase: "error", message: describeRunError(err) });
     }
+  }
+
+  async function handleReview() {
+    if (review.phase === "reviewing") {
+      return;
+    }
+    setActiveTab("review");
+    setReview({ phase: "reviewing" });
+    try {
+      const result = await filesApi.review(roomId, file.id);
+      setReview({ phase: "done", result });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        await retrySessionCheck();
+        return;
+      }
+      setReview({ phase: "error", message: describeReviewError(err) });
+    }
+  }
+
+  function handleJumpToLine(line: number) {
+    setJumpTarget((prev) => ({ line, nonce: (prev?.nonce ?? 0) + 1 }));
   }
 
   if (snapshot.closeReason === "revoked") {
@@ -335,6 +398,7 @@ export function FileEditorPane({
                 language={file.language}
                 readOnly={readOnly}
                 dark={theme === "dark"}
+                jumpTarget={jumpTarget}
               />
             </Suspense>
           ) : (
@@ -381,6 +445,12 @@ export function FileEditorPane({
           stdin={stdin}
           onStdinChange={setStdin}
           onClear={() => setRun({ phase: "idle" })}
+          review={review}
+          onReview={() => void handleReview()}
+          onClearReview={() => setReview({ phase: "idle" })}
+          activeTab={activeTab}
+          onTabChange={setActiveTab}
+          onJumpToLine={handleJumpToLine}
         />
       </div>
     </div>

@@ -1,10 +1,13 @@
 import type {
+  CodeReviewResult,
   CreateFileInput,
   ExecuteCodeInput,
   RenameFileInput,
 } from "@live-code-editor/shared";
 import { apiRequest } from "./api";
 import type { RoomFileSummary } from "./rooms-api";
+
+export type { CodeReviewResult };
 
 export interface FileRecord extends RoomFileSummary {
   roomId: string;
@@ -46,6 +49,14 @@ export const filesApi = {
       {
         method: "POST",
         body: JSON.stringify(input),
+      }
+    );
+  },
+  review(roomId: string, fileId: string) {
+    return apiRequest<CodeReviewResult>(
+      `/api/rooms/${roomId}/files/${fileId}/review`,
+      {
+        method: "POST",
       }
     );
   },
