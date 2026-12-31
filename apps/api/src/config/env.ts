@@ -13,6 +13,8 @@ const EnvSchema = z.object({
   DATABASE_URL: z.string().min(1),
   SESSION_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(7),
   CORS_ORIGIN: z.string().min(1).default("http://localhost:5173"),
+  SANDBOX_IMAGE: z.string().min(1).default("live-code-editor-sandbox:latest"),
+  EXECUTION_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(5000),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

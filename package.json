@@ -12,6 +12,7 @@
     "test": "npm run test --workspaces --if-present",
     "dev:api": "npm run dev --workspace=@live-code-editor/api",
     "db:up": "docker compose -f docker/docker-compose.yml up -d",
-    "db:down": "docker compose -f docker/docker-compose.yml down"
+    "db:down": "docker compose -f docker/docker-compose.yml down",
+    "sandbox:build": "docker build -t live-code-editor-sandbox:latest docker/sandbox"
   }
 }

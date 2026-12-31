@@ -3,16 +3,24 @@ import { buildApp } from "../src/app.js";
 import { loadEnv } from "../src/config/env.js";
 
 export async function createTestApp(
-  options: { collabSaveDebounceMs?: number } = {}
+  options: {
+    collabSaveDebounceMs?: number;
+    executionRateLimit?: { maxRequests: number; windowMs: number };
+    executionTimeoutMs?: number;
+  } = {}
 ): Promise<FastifyInstance> {
   const env = loadEnv({
     ...process.env,
     NODE_ENV: "test",
+    ...(options.executionTimeoutMs !== undefined
+      ? { EXECUTION_TIMEOUT_MS: String(options.executionTimeoutMs) }
+      : {}),
   });
   const app = await buildApp({
     env,
     logger: false,
     collabSaveDebounceMs: options.collabSaveDebounceMs,
+    executionRateLimit: options.executionRateLimit,
   });
   await app.ready();
   return app;
