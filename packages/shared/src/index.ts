@@ -67,3 +67,36 @@ export const ExecuteCodeSchema = z.object({
 });
 export type ExecuteCodeInput = z.infer<typeof ExecuteCodeSchema>;
 
+export const ReviewSeveritySchema = z.enum(["info", "warning", "error"]);
+export type ReviewSeverity = z.infer<typeof ReviewSeveritySchema>;
+
+export const ReviewCategorySchema = z.enum([
+  "bug",
+  "security",
+  "performance",
+  "style",
+  "logic",
+]);
+export type ReviewCategory = z.infer<typeof ReviewCategorySchema>;
+
+export const ReviewCommentSchema = z.object({
+  line: z.number().int().min(1),
+  severity: ReviewSeveritySchema,
+  category: ReviewCategorySchema,
+  message: z.string().trim().min(1).max(1000),
+  suggestion: z.string().trim().min(1).max(1000).optional(),
+});
+export type ReviewComment = z.infer<typeof ReviewCommentSchema>;
+
+export const ReviewModelOutputSchema = z.object({
+  summary: z.string().trim().min(1).max(2000),
+  comments: z.array(ReviewCommentSchema).max(20),
+});
+export type ReviewModelOutput = z.infer<typeof ReviewModelOutputSchema>;
+
+export const CodeReviewResultSchema = ReviewModelOutputSchema.extend({
+  model: z.string().min(1),
+  durationMs: z.number().int().min(0),
+});
+export type CodeReviewResult = z.infer<typeof CodeReviewResultSchema>;
+

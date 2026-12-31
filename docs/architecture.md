@@ -65,7 +65,7 @@ live-code-editor/
 │   │   │   │   ├── files/         # File CRUD and persistence service
 │   │   │   │   ├── collab/        # Yjs WebSocket handler and permission enforcement
 │   │   │   │   ├── execution/     # Docker sandbox runner (C++, Python, Java, JS)
-│   │   │   │   └── review/        # Code review endpoint (later milestone)
+│   │   │   │   └── review/        # Gemini API code review endpoint and validation
 │   │   │   ├── app.ts             # Fastify app builder (reused by tests)
 │   │   │   └── server.ts          # Entry point that binds the port
 │   │   └── test/                  # Vitest integration and security tests

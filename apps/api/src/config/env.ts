@@ -15,6 +15,9 @@ const EnvSchema = z.object({
   CORS_ORIGIN: z.string().min(1).default("http://localhost:5173"),
   SANDBOX_IMAGE: z.string().min(1).default("live-code-editor-sandbox:latest"),
   EXECUTION_TIMEOUT_MS: z.coerce.number().int().min(500).max(30000).default(5000),
+  GEMINI_API_KEY: z.string().trim().optional(),
+  GEMINI_MODEL: z.string().trim().min(1).default("gemini-flash-lite-latest"),
+  REVIEW_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(45000),
 });
 
 export type Env = z.infer<typeof EnvSchema>;

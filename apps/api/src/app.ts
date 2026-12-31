@@ -16,6 +16,9 @@ import { ExecutionService } from "./modules/execution/execution.service.js";
 import { SlidingWindowRateLimiter } from "./modules/execution/rate-limiter.js";
 import { registerFilesRoutes } from "./modules/files/files.routes.js";
 import { FilesService } from "./modules/files/files.service.js";
+import { GeminiCodeReviewer, type CodeReviewer } from "./modules/review/gemini.reviewer.js";
+import { registerReviewRoutes } from "./modules/review/review.routes.js";
+import { ReviewService } from "./modules/review/review.service.js";
 import { registerRoomsRoutes } from "./modules/rooms/rooms.routes.js";
 import { RoomsService } from "./modules/rooms/rooms.service.js";
 import { registerPrisma } from "./plugins/prisma.js";
@@ -27,6 +30,8 @@ export interface BuildAppOptions {
   collabSaveDebounceMs?: number;
   codeRunner?: CodeRunner;
   executionRateLimit?: { maxRequests: number; windowMs: number };
+  codeReviewer?: CodeReviewer;
+  reviewRateLimit?: { maxRequests: number; windowMs: number };
 }
 
 export async function buildApp(options: BuildAppOptions) {
@@ -37,6 +42,8 @@ export async function buildApp(options: BuildAppOptions) {
     collabSaveDebounceMs,
     codeRunner,
     executionRateLimit,
+    codeReviewer,
+    reviewRateLimit,
   } = options;
 
   const app = Fastify({ logger });
@@ -132,6 +139,19 @@ export async function buildApp(options: BuildAppOptions) {
   );
   const executionService = new ExecutionService(roomsService, filesService, runner, rateLimiter);
 
+  const reviewer =
+    codeReviewer ??
+    new GeminiCodeReviewer({
+      apiKey: env.GEMINI_API_KEY,
+      model: env.GEMINI_MODEL,
+      timeoutMs: env.REVIEW_TIMEOUT_MS,
+    });
+  const reviewLimiter = new SlidingWindowRateLimiter(
+    reviewRateLimit?.maxRequests ?? 5,
+    reviewRateLimit?.windowMs ?? 60_000
+  );
+  const reviewService = new ReviewService(roomsService, filesService, reviewer, reviewLimiter);
+
   await registerAuthRoutes(app, {
     authService,
     isProduction: env.NODE_ENV === "production",
@@ -140,6 +160,7 @@ export async function buildApp(options: BuildAppOptions) {
   await registerFilesRoutes(app, { authService, filesService });
   await registerCollabRoutes(app, { authService, roomsService, collabManager });
   await registerExecutionRoutes(app, { authService, executionService });
+  await registerReviewRoutes(app, { authService, reviewService });
 
   return app;
 }

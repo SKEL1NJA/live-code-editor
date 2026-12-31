@@ -62,7 +62,34 @@ Response shape:
 Supported languages: `cpp`, `python`, `java`, `javascript`.
 `VIEWER` and non-member requests return `403`. Rate-limited per user.
 
-*(Reserved for later)* `POST /api/rooms/:roomId/files/:fileId/review` — code review endpoint using Gemini API.
+## Code Review
+
+| Method | Path | Role | Body | Success |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST` | `/api/rooms/:roomId/files/:fileId/review` | `OWNER` / `EDITOR` | — | `200` |
+
+Calls the Gemini API strictly from the backend using `GEMINI_API_KEY`. Code is sent as untrusted data with numbered lines, random per-request nonce delimiters, and a separate system instruction. Responses are validated with Zod, and comments citing out-of-range line numbers are dropped.
+
+Response shape:
+
+```json
+{
+  "summary": "Found one potential bug.",
+  "comments": [
+    {
+      "line": 3,
+      "severity": "error",
+      "category": "bug",
+      "message": "Loop condition uses <= instead of <, causing an out-of-bounds read.",
+      "suggestion": "Change i <= values.length to i < values.length."
+    }
+  ],
+  "model": "gemini-flash-lite-latest",
+  "durationMs": 642
+}
+```
+
+`VIEWER` and non-member requests return `403`. Rate-limited per user (`429`). Returns `503` if `GEMINI_API_KEY` is not configured, `504` on timeout, `502` on malformed or invalid model output, and `413` if the file exceeds 100,000 characters.
 
 ## WebSocket Sync Contract
 

@@ -1,12 +1,15 @@
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/app.js";
 import { loadEnv } from "../src/config/env.js";
+import type { CodeReviewer } from "../src/modules/review/gemini.reviewer.js";
 
 export async function createTestApp(
   options: {
     collabSaveDebounceMs?: number;
     executionRateLimit?: { maxRequests: number; windowMs: number };
     executionTimeoutMs?: number;
+    codeReviewer?: CodeReviewer;
+    reviewRateLimit?: { maxRequests: number; windowMs: number };
   } = {}
 ): Promise<FastifyInstance> {
   const env = loadEnv({
@@ -21,6 +24,8 @@ export async function createTestApp(
     logger: false,
     collabSaveDebounceMs: options.collabSaveDebounceMs,
     executionRateLimit: options.executionRateLimit,
+    codeReviewer: options.codeReviewer,
+    reviewRateLimit: options.reviewRateLimit,
   });
   await app.ready();
   return app;
