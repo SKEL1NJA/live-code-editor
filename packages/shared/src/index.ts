@@ -61,3 +61,9 @@ export const RenameFileSchema = z.object({
   name: SafeFileNameSchema,
 });
 export type RenameFileInput = z.infer<typeof RenameFileSchema>;
+
+export const ExecuteCodeSchema = z.object({
+  stdin: z.string().max(65_536).optional(),
+});
+export type ExecuteCodeInput = z.infer<typeof ExecuteCodeSchema>;
+

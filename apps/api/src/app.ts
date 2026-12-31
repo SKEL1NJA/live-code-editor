@@ -10,6 +10,10 @@ import { AuthService } from "./modules/auth/auth.service.js";
 import { CollabManager } from "./modules/collab/collab.manager.js";
 import { PrismaCollabPersistence } from "./modules/collab/collab.persistence.js";
 import { registerCollabRoutes } from "./modules/collab/collab.routes.js";
+import { DockerSandboxRunner, type CodeRunner } from "./modules/execution/docker.runner.js";
+import { registerExecutionRoutes } from "./modules/execution/execution.routes.js";
+import { ExecutionService } from "./modules/execution/execution.service.js";
+import { SlidingWindowRateLimiter } from "./modules/execution/rate-limiter.js";
 import { registerFilesRoutes } from "./modules/files/files.routes.js";
 import { FilesService } from "./modules/files/files.service.js";
 import { registerRoomsRoutes } from "./modules/rooms/rooms.routes.js";
@@ -21,10 +25,19 @@ export interface BuildAppOptions {
   prisma?: PrismaClient;
   logger?: boolean;
   collabSaveDebounceMs?: number;
+  codeRunner?: CodeRunner;
+  executionRateLimit?: { maxRequests: number; windowMs: number };
 }
 
 export async function buildApp(options: BuildAppOptions) {
-  const { env, prisma, logger = env.NODE_ENV !== "test", collabSaveDebounceMs } = options;
+  const {
+    env,
+    prisma,
+    logger = env.NODE_ENV !== "test",
+    collabSaveDebounceMs,
+    codeRunner,
+    executionRateLimit,
+  } = options;
 
   const app = Fastify({ logger });
 
@@ -107,6 +120,18 @@ export async function buildApp(options: BuildAppOptions) {
     getLiveContent: (fileId) => collabManager.getLiveContent(fileId),
   });
 
+  const runner =
+    codeRunner ??
+    new DockerSandboxRunner({
+      image: env.SANDBOX_IMAGE,
+      timeoutMs: env.EXECUTION_TIMEOUT_MS,
+    });
+  const rateLimiter = new SlidingWindowRateLimiter(
+    executionRateLimit?.maxRequests ?? 10,
+    executionRateLimit?.windowMs ?? 60_000
+  );
+  const executionService = new ExecutionService(roomsService, filesService, runner, rateLimiter);
+
   await registerAuthRoutes(app, {
     authService,
     isProduction: env.NODE_ENV === "production",
@@ -114,6 +139,7 @@ export async function buildApp(options: BuildAppOptions) {
   await registerRoomsRoutes(app, { authService, roomsService });
   await registerFilesRoutes(app, { authService, filesService });
   await registerCollabRoutes(app, { authService, roomsService, collabManager });
+  await registerExecutionRoutes(app, { authService, executionService });
 
   return app;
 }
