@@ -1,0 +1,87 @@
+import cookie from "@fastify/cookie";
+import cors from "@fastify/cors";
+import type { PrismaClient } from "@prisma/client";
+import Fastify from "fastify";
+import type { Env } from "./config/env.js";
+import { HttpError } from "./lib/http-error.js";
+import { registerAuthRoutes } from "./modules/auth/auth.routes.js";
+import { AuthService } from "./modules/auth/auth.service.js";
+import { registerFilesRoutes } from "./modules/files/files.routes.js";
+import { FilesService } from "./modules/files/files.service.js";
+import { registerRoomsRoutes } from "./modules/rooms/rooms.routes.js";
+import { RoomsService } from "./modules/rooms/rooms.service.js";
+import { registerPrisma } from "./plugins/prisma.js";
+
+export interface BuildAppOptions {
+  env: Env;
+  prisma?: PrismaClient;
+  logger?: boolean;
+}
+
+export async function buildApp(options: BuildAppOptions) {
+  const { env, prisma, logger = env.NODE_ENV !== "test" } = options;
+
+  const app = Fastify({ logger });
+
+  app.decorateRequest("authUser", null);
+
+  await app.register(cors, {
+    origin: env.CORS_ORIGIN,
+    credentials: true,
+  });
+
+  await app.register(cookie);
+
+  registerPrisma(app, prisma);
+
+  app.setErrorHandler((error, request, reply) => {
+    if (error instanceof HttpError) {
+      return reply.status(error.statusCode).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          ...(error.details !== undefined ? { details: error.details } : {}),
+        },
+      });
+    }
+
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "statusCode" in error &&
+      typeof error.statusCode === "number" &&
+      error.statusCode >= 400 &&
+      error.statusCode < 500
+    ) {
+      return reply.status(error.statusCode).send({
+        error: {
+          code: "BAD_REQUEST",
+          message: error instanceof Error ? error.message : "Bad request",
+        },
+      });
+    }
+
+    request.log.error(error);
+    return reply.status(500).send({
+      error: {
+        code: "INTERNAL_SERVER_ERROR",
+        message: "Internal server error",
+      },
+    });
+  });
+
+  app.get("/health", async () => ({ status: "ok" }));
+
+  const authService = new AuthService(app.prisma, env.SESSION_TTL_DAYS);
+  const roomsService = new RoomsService(app.prisma);
+  const filesService = new FilesService(app.prisma, roomsService);
+
+  await registerAuthRoutes(app, {
+    authService,
+    isProduction: env.NODE_ENV === "production",
+  });
+  await registerRoomsRoutes(app, { authService, roomsService });
+  await registerFilesRoutes(app, { authService, filesService });
+
+  return app;
+}
