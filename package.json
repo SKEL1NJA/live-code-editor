@@ -11,8 +11,10 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "dev:api": "npm run dev --workspace=@live-code-editor/api",
+    "dev:web": "npm run dev --workspace=@live-code-editor/web",
     "db:up": "docker compose -f docker/docker-compose.yml up -d",
     "db:down": "docker compose -f docker/docker-compose.yml down",
+    "db:migrate": "npm run db:migrate --workspace=@live-code-editor/api",
     "sandbox:build": "docker build -t live-code-editor-sandbox:latest docker/sandbox"
   }
 }
