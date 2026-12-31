@@ -106,7 +106,8 @@ describe("AuthScreen & session flow", () => {
             createdAt: "2026-12-31T00:00:00.000Z",
           },
         })
-      );
+      )
+      .mockResolvedValueOnce(jsonResponse(200, { rooms: [] }));
 
     render(<App />);
     await screen.findByRole("heading", { name: /log in to your workspace/i });
@@ -124,7 +125,7 @@ describe("AuthScreen & session flow", () => {
     await user.click(screen.getByRole("button", { name: /^log in$/i }));
 
     expect(
-      await screen.findByRole("heading", { name: /welcome, ada lovelace/i })
+      await screen.findByRole("heading", { name: /collaborative rooms/i })
     ).toBeInTheDocument();
   });
 
@@ -146,7 +147,8 @@ describe("AuthScreen & session flow", () => {
             createdAt: "2026-12-31T00:00:00.000Z",
           },
         })
-      );
+      )
+      .mockResolvedValueOnce(jsonResponse(200, { rooms: [] }));
 
     render(<App />);
     await screen.findByRole("heading", { name: /log in to your workspace/i });
@@ -168,7 +170,7 @@ describe("AuthScreen & session flow", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: /welcome, grace hopper/i })
+        screen.getByRole("heading", { name: /collaborative rooms/i })
       ).toBeInTheDocument();
     });
   });
