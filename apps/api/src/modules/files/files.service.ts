@@ -13,10 +13,15 @@ const FILE_SELECT = {
   updatedAt: true,
 } as const;
 
+export interface FileLifecycleHooks {
+  onFileDeleted?: (fileId: string) => void;
+}
+
 export class FilesService {
   constructor(
     private readonly prisma: PrismaClient,
-    private readonly roomsService: RoomsService
+    private readonly roomsService: RoomsService,
+    private readonly hooks: FileLifecycleHooks = {}
   ) {}
 
   async createFile(roomId: string, userId: string, input: CreateFileInput) {
@@ -91,5 +96,7 @@ export class FilesService {
     if (result.count === 0) {
       throw new HttpError(404, "FILE_NOT_FOUND", "File not found");
     }
+
+    this.hooks.onFileDeleted?.(fileId);
   }
 }

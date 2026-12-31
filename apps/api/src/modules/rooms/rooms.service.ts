@@ -6,8 +6,16 @@ import type {
 } from "@live-code-editor/shared";
 import { HttpError } from "../../lib/http-error.js";
 
+export interface RoomPermissionHooks {
+  onMemberRoleUpdated?: (roomId: string, userId: string, role: RoomRole) => void;
+  onMemberRemoved?: (roomId: string, userId: string) => void;
+}
+
 export class RoomsService {
-  constructor(private readonly prisma: PrismaClient) {}
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly hooks: RoomPermissionHooks = {}
+  ) {}
 
   async requireMembership(roomId: string, userId: string, allowedRoles?: RoomRole[]) {
     const membership = await this.prisma.roomMember.findUnique({
@@ -199,6 +207,8 @@ export class RoomsService {
       },
     });
 
+    this.hooks.onMemberRoleUpdated?.(roomId, targetUserId, updated.role);
+
     return {
       userId: updated.userId,
       email: updated.user.email,
@@ -231,5 +241,7 @@ export class RoomsService {
     await this.prisma.roomMember.delete({
       where: { roomId_userId: { roomId, userId: targetUserId } },
     });
+
+    this.hooks.onMemberRemoved?.(roomId, targetUserId);
   }
 }
