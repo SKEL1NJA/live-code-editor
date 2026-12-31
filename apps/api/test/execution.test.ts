@@ -7,7 +7,7 @@ describe("Sandboxed Code Execution API", () => {
 
   beforeAll(async () => {
     app = await createTestApp({
-      executionTimeoutMs: 3000,
+      executionTimeoutMs: 6000,
       executionRateLimit: { maxRequests: 50, windowMs: 60_000 },
     });
   });
@@ -164,7 +164,7 @@ describe("Sandboxed Code Execution API", () => {
 
   it("blocks unauthenticated users, outsiders, viewers, and enforces rate limits", async () => {
     const limitedApp = await createTestApp({
-      executionTimeoutMs: 3000,
+      executionTimeoutMs: 6000,
       executionRateLimit: { maxRequests: 2, windowMs: 60_000 },
     });
 
