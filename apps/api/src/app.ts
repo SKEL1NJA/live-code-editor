@@ -29,10 +29,18 @@ import { registerPrisma } from "./plugins/prisma.js";
 
 export const MAX_WS_PAYLOAD_BYTES = 1024 * 1024;
 
+export interface AuthRateLimitOptions {
+  registerMaxPerIp?: number;
+  loginMaxPerIp?: number;
+  maxFailedLoginsPerEmail?: number;
+  windowMs?: number;
+}
+
 export interface BuildAppOptions {
   env: Env;
   prisma?: PrismaClient;
   logger?: boolean;
+  authRateLimit?: AuthRateLimitOptions;
   collabSaveDebounceMs?: number;
   collabOptions?: Omit<CollabManagerOptions, "persistence" | "onError">;
   codeRunner?: CodeRunner;
@@ -49,6 +57,7 @@ export async function buildApp(options: BuildAppOptions) {
     env,
     prisma,
     logger = env.NODE_ENV !== "test",
+    authRateLimit,
     collabSaveDebounceMs,
     collabOptions,
     codeRunner,
@@ -167,8 +176,23 @@ export async function buildApp(options: BuildAppOptions) {
     },
   });
 
+  const authWindowMs = authRateLimit?.windowMs ?? 15 * 60_000;
+  const failedLoginLimiter = new SlidingWindowRateLimiter(
+    authRateLimit?.maxFailedLoginsPerEmail ?? 5,
+    authWindowMs
+  );
+  const registerIpLimiter = new SlidingWindowRateLimiter(
+    authRateLimit?.registerMaxPerIp ?? 10,
+    authWindowMs
+  );
+  const loginIpLimiter = new SlidingWindowRateLimiter(
+    authRateLimit?.loginMaxPerIp ?? 20,
+    authWindowMs
+  );
+
   const authService = new AuthService(app.prisma, env.SESSION_TTL_DAYS, {
     onSessionRevoked: (sessionId) => collabManager.revokeSession(sessionId),
+    failedLoginLimiter,
   });
   const roomsService = new RoomsService(app.prisma, {
     onMemberRoleUpdated: (roomId, userId, role) =>
@@ -237,6 +261,8 @@ export async function buildApp(options: BuildAppOptions) {
   await registerAuthRoutes(app, {
     authService,
     isProduction: env.NODE_ENV === "production",
+    registerIpLimiter,
+    loginIpLimiter,
   });
   await registerRoomsRoutes(app, { authService, roomsService });
   await registerFilesRoutes(app, { authService, filesService });

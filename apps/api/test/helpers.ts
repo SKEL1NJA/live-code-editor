@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { buildApp } from "../src/app.js";
+import { buildApp, type AuthRateLimitOptions } from "../src/app.js";
 import { loadEnv } from "../src/config/env.js";
 import type { CodeReviewer } from "../src/modules/review/gemini.reviewer.js";
 import { loadRepoEnvForTestGuard, resolveTestDatabaseUrl } from "./db-guard.js";
@@ -8,6 +8,7 @@ loadRepoEnvForTestGuard();
 
 export async function createTestApp(
   options: {
+    authRateLimit?: AuthRateLimitOptions;
     collabSaveDebounceMs?: number;
     executionRateLimit?: { maxRequests: number; windowMs: number };
     executionTimeoutMs?: number;
@@ -27,6 +28,12 @@ export async function createTestApp(
   const app = await buildApp({
     env,
     logger: false,
+    authRateLimit: options.authRateLimit ?? {
+      registerMaxPerIp: 200,
+      loginMaxPerIp: 200,
+      maxFailedLoginsPerEmail: 10,
+      windowMs: 60_000,
+    },
     collabSaveDebounceMs: options.collabSaveDebounceMs,
     executionRateLimit: options.executionRateLimit,
     codeReviewer: options.codeReviewer,

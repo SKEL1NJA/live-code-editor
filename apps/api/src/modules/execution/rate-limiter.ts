@@ -6,6 +6,21 @@ export class SlidingWindowRateLimiter {
     private readonly windowMs: number
   ) {}
 
+  isBlocked(key: string): boolean {
+    const cutoff = Date.now() - this.windowMs;
+    const recent = (this.timestamps.get(key) ?? []).filter((ts) => ts > cutoff);
+    if (recent.length === 0) {
+      this.timestamps.delete(key);
+      return false;
+    }
+    this.timestamps.set(key, recent);
+    return recent.length >= this.maxRequests;
+  }
+
+  reset(key: string): void {
+    this.timestamps.delete(key);
+  }
+
   consume(key: string): boolean {
     const now = Date.now();
     const cutoff = now - this.windowMs;
