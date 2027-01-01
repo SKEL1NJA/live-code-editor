@@ -27,11 +27,11 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: live_code_editor
+          POSTGRES_DB: live_code_editor_test
         ports:
           - "5432:5432"
         options: >-
-          --health-cmd="pg_isready -U postgres -d live_code_editor"
+          --health-cmd="pg_isready -U postgres -d live_code_editor_test"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=10
@@ -40,7 +40,7 @@ jobs:
       NODE_ENV: test
       PORT: "3000"
       HOST: 127.0.0.1
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/live_code_editor?schema=public
+      TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/live_code_editor_test?schema=public
       SESSION_TTL_DAYS: "7"
       CORS_ORIGIN: http://localhost:5173
       SANDBOX_IMAGE: live-code-editor-sandbox:latest
@@ -63,7 +63,7 @@ jobs:
         run: npm run db:generate --workspace=@live-code-editor/api
 
       - name: Apply database migrations
-        run: npm run db:deploy --workspace=@live-code-editor/api
+        run: npm run db:deploy:test --workspace=@live-code-editor/api
 
       - name: Build shared workspace
         run: npm run build --workspace=@live-code-editor/shared

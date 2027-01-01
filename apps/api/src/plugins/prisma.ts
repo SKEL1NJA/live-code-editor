@@ -10,9 +10,13 @@ declare module "fastify" {
 export function registerPrisma(
   app: FastifyInstance,
   prismaClient?: PrismaClient,
-  options: { autoDisconnect?: boolean } = {}
+  options: { autoDisconnect?: boolean; databaseUrl?: string } = {}
 ) {
-  const prisma = prismaClient ?? new PrismaClient();
+  const prisma =
+    prismaClient ??
+    new PrismaClient(
+      options.databaseUrl ? { datasources: { db: { url: options.databaseUrl } } } : undefined
+    );
   app.decorate("prisma", prisma);
 
   if (options.autoDisconnect !== false) {

@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
-loadDotenv({ path: path.resolve(currentDir, "../../../../.env") });
+if (process.env.NODE_ENV !== "test") {
+  loadDotenv({ path: path.resolve(currentDir, "../../../../.env") });
+}
 
 const EnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -18,6 +20,38 @@ const EnvSchema = z.object({
   GEMINI_API_KEY: z.string().trim().optional(),
   GEMINI_MODEL: z.string().trim().min(1).default("gemini-flash-lite-latest"),
   REVIEW_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(45000),
+}).superRefine((data, ctx) => {
+  if (data.NODE_ENV !== "production") {
+    return;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(data.DATABASE_URL);
+  } catch {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["DATABASE_URL"],
+      message: "DATABASE_URL must be a valid URL in production",
+    });
+    return;
+  }
+
+  const password = decodeURIComponent(parsed.password);
+  const lower = password.toLowerCase();
+  if (
+    !password ||
+    lower === "postgres" ||
+    lower === "password" ||
+    lower.includes("change_me")
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["DATABASE_URL"],
+      message:
+        "DATABASE_URL must not use weak default or placeholder passwords in production",
+    });
+  }
 });
 
 export type Env = z.infer<typeof EnvSchema>;
