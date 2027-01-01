@@ -73,11 +73,15 @@ export async function buildApp(options: BuildAppOptions) {
   });
 
   let collabManager: CollabManager | null = null;
+  let activeRunner: CodeRunner | null = null;
   registerPrisma(app, prisma, { autoDisconnect: false, databaseUrl: env.DATABASE_URL });
 
   app.addHook("onClose", async () => {
     if (collabManager) {
       await collabManager.closeAll();
+    }
+    if (activeRunner?.cleanupAll) {
+      await activeRunner.cleanupAll();
     }
     await app.prisma.$disconnect();
   });
@@ -178,7 +182,14 @@ export async function buildApp(options: BuildAppOptions) {
       image: env.SANDBOX_IMAGE,
       timeoutMs: env.EXECUTION_TIMEOUT_MS,
       maxConcurrent: executionConcurrency?.maxConcurrent,
+      onCleanupError: ({ containerName, attempts, lastError }) => {
+        app.log.error(
+          { containerName, attempts, lastError },
+          "Failed to clean up sandbox Docker container"
+        );
+      },
     });
+  activeRunner = runner;
   const rateLimiter = new SlidingWindowRateLimiter(
     executionRateLimit?.maxRequests ?? 10,
     executionRateLimit?.windowMs ?? 60_000
