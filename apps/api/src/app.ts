@@ -63,7 +63,7 @@ export async function buildApp(options: BuildAppOptions) {
   });
 
   let collabManager: CollabManager | null = null;
-  registerPrisma(app, prisma, { autoDisconnect: false });
+  registerPrisma(app, prisma, { autoDisconnect: false, databaseUrl: env.DATABASE_URL });
 
   app.addHook("onClose", async () => {
     if (collabManager) {

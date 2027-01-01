@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
-loadDotenv({ path: path.resolve(currentDir, "../../../../.env") });
+if (process.env.NODE_ENV !== "test") {
+  loadDotenv({ path: path.resolve(currentDir, "../../../../.env") });
+}
 
 const EnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),

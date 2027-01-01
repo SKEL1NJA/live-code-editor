@@ -2,6 +2,9 @@ import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/app.js";
 import { loadEnv } from "../src/config/env.js";
 import type { CodeReviewer } from "../src/modules/review/gemini.reviewer.js";
+import { loadRepoEnvForTestGuard, resolveTestDatabaseUrl } from "./db-guard.js";
+
+loadRepoEnvForTestGuard();
 
 export async function createTestApp(
   options: {
@@ -12,9 +15,11 @@ export async function createTestApp(
     reviewRateLimit?: { maxRequests: number; windowMs: number };
   } = {}
 ): Promise<FastifyInstance> {
+  const testDatabaseUrl = resolveTestDatabaseUrl(process.env);
   const env = loadEnv({
     ...process.env,
     NODE_ENV: "test",
+    DATABASE_URL: testDatabaseUrl,
     ...(options.executionTimeoutMs !== undefined
       ? { EXECUTION_TIMEOUT_MS: String(options.executionTimeoutMs) }
       : {}),
@@ -32,6 +37,7 @@ export async function createTestApp(
 }
 
 export async function resetDatabase(app: FastifyInstance) {
+  resolveTestDatabaseUrl(process.env);
   await app.prisma.$transaction([
     app.prisma.file.deleteMany(),
     app.prisma.roomMember.deleteMany(),
