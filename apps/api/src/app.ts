@@ -29,6 +29,22 @@ import { registerPrisma } from "./plugins/prisma.js";
 
 export const MAX_WS_PAYLOAD_BYTES = 1024 * 1024;
 
+function parseAllowedOrigins(corsOrigin: string): Set<string> {
+  const origins = new Set<string>();
+  for (const part of corsOrigin.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) {
+      continue;
+    }
+    try {
+      origins.add(new URL(trimmed).origin.toLowerCase());
+    } catch {
+      origins.add(trimmed.toLowerCase());
+    }
+  }
+  return origins;
+}
+
 export interface AuthRateLimitOptions {
   registerMaxPerIp?: number;
   loginMaxPerIp?: number;
@@ -40,6 +56,7 @@ export interface BuildAppOptions {
   env: Env;
   prisma?: PrismaClient;
   logger?: boolean;
+  wsRequireOrigin?: boolean;
   authRateLimit?: AuthRateLimitOptions;
   collabSaveDebounceMs?: number;
   collabOptions?: Omit<CollabManagerOptions, "persistence" | "onError">;
@@ -57,6 +74,7 @@ export async function buildApp(options: BuildAppOptions) {
     env,
     prisma,
     logger = env.NODE_ENV !== "test",
+    wsRequireOrigin = env.NODE_ENV !== "test",
     authRateLimit,
     collabSaveDebounceMs,
     collabOptions,
@@ -73,8 +91,10 @@ export async function buildApp(options: BuildAppOptions) {
 
   app.decorateRequest("authUser", null);
 
+  const allowedOrigins = parseAllowedOrigins(env.CORS_ORIGIN);
+
   await app.register(cors, {
-    origin: env.CORS_ORIGIN,
+    origin: Array.from(allowedOrigins),
     credentials: true,
   });
 
@@ -266,7 +286,13 @@ export async function buildApp(options: BuildAppOptions) {
   });
   await registerRoomsRoutes(app, { authService, roomsService });
   await registerFilesRoutes(app, { authService, filesService });
-  await registerCollabRoutes(app, { authService, roomsService, collabManager });
+  await registerCollabRoutes(app, {
+    authService,
+    roomsService,
+    collabManager,
+    allowedOrigins,
+    requireOrigin: wsRequireOrigin,
+  });
   await registerExecutionRoutes(app, { authService, executionService });
   await registerReviewRoutes(app, { authService, reviewService });
 

@@ -22,13 +22,37 @@ export interface CollabRoutesOptions {
   authService: AuthService;
   roomsService: RoomsService;
   collabManager: CollabManager;
+  allowedOrigins: ReadonlySet<string>;
+  requireOrigin?: boolean;
+}
+
+function normalizeOrigin(rawOrigin: string): string | null {
+  const trimmed = rawOrigin.trim();
+  if (!trimmed || trimmed.toLowerCase() === "null") {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    return parsed.origin.toLowerCase();
+  } catch {
+    return null;
+  }
 }
 
 export async function registerCollabRoutes(
   app: FastifyInstance,
   options: CollabRoutesOptions
 ) {
-  const { authService, roomsService, collabManager } = options;
+  const {
+    authService,
+    roomsService,
+    collabManager,
+    allowedOrigins,
+    requireOrigin = true,
+  } = options;
 
   app.decorateRequest("collabContext", null);
 
@@ -37,6 +61,18 @@ export async function registerCollabRoutes(
     {
       websocket: true,
       preValidation: async (request) => {
+        const rawOrigin = request.headers.origin;
+        if (rawOrigin === undefined) {
+          if (requireOrigin) {
+            throw new HttpError(403, "INVALID_ORIGIN", "WebSocket Origin header is required");
+          }
+        } else {
+          const normalizedOrigin = normalizeOrigin(rawOrigin);
+          if (!normalizedOrigin || !allowedOrigins.has(normalizedOrigin)) {
+            throw new HttpError(403, "INVALID_ORIGIN", "WebSocket Origin is not allowed");
+          }
+        }
+
         const { roomId, fileId } = parseOrThrow(CollabParamsSchema, request.params);
 
         const token = request.cookies[SESSION_COOKIE_NAME];
