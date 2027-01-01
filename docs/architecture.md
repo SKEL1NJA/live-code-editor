@@ -84,3 +84,16 @@ live-code-editor/
 - **Authorization on every action:** Every room, file, WebSocket, and execution operation checks `RoomMember` role membership server-side.
 - **Zero trust for user code:** User submissions run inside ephemeral containers with `--network=none`, `--cpus=0.5`, strict memory and swap caps, `--pids-limit`, `--read-only` root filesystem with limited writable `/tmp`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, unprivileged user, output byte limits, and hard timeouts.
 - **Secrets management:** All secrets and database URLs come from environment variables validated at startup with Zod.
+
+## Known Limitations
+
+- **Client-controlled awareness IDs:** Awareness updates rely on client-supplied client IDs in `apps/api/src/modules/collab/collab.manager.ts`, which could allow interference with another user's cursor or presence entry.
+- **Role downgrade propagation in the UI:** Downgrading an `EDITOR` to `VIEWER` takes effect immediately on the server, but the open editor tab does not automatically switch to read-only mode until the room state is refreshed.
+- **Gemini response timeout and size bounds:** The request timeout in `apps/api/src/modules/review/gemini.reviewer.ts` is cleared before the response body is read, and response size is not explicitly bounded.
+- **Code review data disclosure:** The code review feature sends the full contents of the active file to the Gemini API without secret scanning, an in-UI external-data disclosure, or a room-level toggle to disable external review.
+- **Filename placement in review prompt:** User-controlled filenames are placed outside the untrusted code delimiters in `apps/api/src/modules/review/gemini.reviewer.ts`.
+- **In-memory rate limiter cleanup:** Expired entries in `SlidingWindowRateLimiter` (`apps/api/src/modules/execution/rate-limiter.ts`) are only pruned when the same key is checked again, so unique keys accumulate in memory over time.
+- **Permanent file deletion:** Deleting a file removes the row immediately with no soft delete, version history, or recovery flow.
+- **Single-instance collaboration state:** Live Yjs documents, rate limiters, concurrency limits, and WebSocket permission revocation are held in process memory. Running multiple API instances would require shared coordination and persistence locking.
+- **Missing resource quotas:** Room creation, file creation, and total per-account storage do not yet have quotas.
+- **Unverified email invitations:** Room membership invitations match accounts by email address without requiring email verification.
