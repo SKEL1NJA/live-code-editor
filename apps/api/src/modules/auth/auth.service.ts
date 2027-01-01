@@ -21,12 +21,23 @@ export interface AuthResult {
   expiresAt: Date;
 }
 
+export interface SessionInfo {
+  sessionId: string;
+  user: AuthUser;
+  expiresAt: Date;
+}
+
+export interface AuthServiceHooks {
+  onSessionRevoked?: (sessionId: string) => void;
+}
+
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 export class AuthService {
   constructor(
     private readonly prisma: PrismaClient,
-    private readonly sessionTtlDays: number
+    private readonly sessionTtlDays: number,
+    private readonly hooks: AuthServiceHooks = {}
   ) {}
 
   async register(input: RegisterInput): Promise<AuthResult> {
@@ -91,9 +102,10 @@ export class AuthService {
     }
     const tokenHash = hashSessionToken(sessionToken);
     await this.prisma.session.deleteMany({ where: { id: tokenHash } });
+    this.hooks.onSessionRevoked?.(tokenHash);
   }
 
-  async getSessionUser(sessionToken: string | undefined): Promise<AuthUser | null> {
+  async getSessionInfo(sessionToken: string | undefined): Promise<SessionInfo | null> {
     if (!sessionToken) {
       return null;
     }
@@ -118,10 +130,20 @@ export class AuthService {
 
     if (session.expiresAt <= new Date()) {
       await this.prisma.session.deleteMany({ where: { id: tokenHash } });
+      this.hooks.onSessionRevoked?.(tokenHash);
       return null;
     }
 
-    return session.user;
+    return {
+      sessionId: tokenHash,
+      user: session.user,
+      expiresAt: session.expiresAt,
+    };
+  }
+
+  async getSessionUser(sessionToken: string | undefined): Promise<AuthUser | null> {
+    const info = await this.getSessionInfo(sessionToken);
+    return info?.user ?? null;
   }
 
   private async createSession(userId: string) {

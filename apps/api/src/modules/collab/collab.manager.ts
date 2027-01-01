@@ -12,6 +12,7 @@ export const MESSAGE_AWARENESS = 1;
 
 const PERSISTENCE_ORIGIN = Symbol("persistence");
 const DEFAULT_SAVE_DEBOUNCE_MS = 1000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export interface ConnectionContext {
   roomId: string;
@@ -19,6 +20,8 @@ export interface ConnectionContext {
   userId: string;
   displayName: string;
   role: RoomRole;
+  sessionId?: string;
+  sessionExpiresAt?: Date;
 }
 
 export interface CollabManagerOptions {
@@ -31,6 +34,9 @@ interface ClientConnection {
   userId: string;
   displayName: string;
   role: RoomRole;
+  sessionId?: string;
+  sessionExpiresAt?: Date;
+  expiryTimer: NodeJS.Timeout | null;
   controlledClientIds: Set<number>;
 }
 
@@ -73,6 +79,11 @@ export class CollabManager {
   }
 
   attachConnection(socket: WebSocket, ctx: ConnectionContext) {
+    if (ctx.sessionExpiresAt && ctx.sessionExpiresAt.getTime() <= Date.now()) {
+      socket.close(4401, "Session expired");
+      return;
+    }
+
     const roomId = normalizeId(ctx.roomId);
     const fileId = normalizeId(ctx.fileId);
     const userId = normalizeId(ctx.userId);
@@ -85,8 +96,13 @@ export class CollabManager {
       userId,
       displayName: ctx.displayName,
       role: ctx.role,
+      sessionId: ctx.sessionId,
+      sessionExpiresAt: ctx.sessionExpiresAt,
+      expiryTimer: null,
       controlledClientIds: new Set<number>(),
     };
+
+    this.scheduleSessionExpiry(conn);
 
     socket.on("message", (raw: Buffer | ArrayBuffer | Buffer[]) => {
       const data = this.normalizeMessage(raw);
@@ -101,6 +117,7 @@ export class CollabManager {
     });
 
     socket.on("close", () => {
+      this.clearSessionExpiry(conn);
       if (this.shuttingDown) {
         return;
       }
@@ -193,6 +210,17 @@ export class CollabManager {
     }
   }
 
+  revokeSession(sessionId: string) {
+    for (const active of this.docs.values()) {
+      for (const conn of active.connections.values()) {
+        if (conn.sessionId === sessionId) {
+          this.clearSessionExpiry(conn);
+          conn.socket.close(4401, "Session revoked");
+        }
+      }
+    }
+  }
+
   revokeRoomMember(roomId: string, userId: string) {
     const normalizedRoomId = normalizeId(roomId);
     const normalizedUserId = normalizeId(userId);
@@ -238,6 +266,7 @@ export class CollabManager {
         active.saveTimer = null;
       }
       for (const conn of active.connections.values()) {
+        this.clearSessionExpiry(conn);
         conn.socket.close(1001, "Server shutting down");
       }
       active.awareness.destroy();
@@ -410,6 +439,12 @@ export class CollabManager {
   }
 
   private handleMessage(active: ActiveDoc, conn: ClientConnection, data: Uint8Array) {
+    if (conn.sessionExpiresAt && conn.sessionExpiresAt.getTime() <= Date.now()) {
+      this.clearSessionExpiry(conn);
+      conn.socket.close(4401, "Session expired");
+      return;
+    }
+
     try {
       const decoder = decoding.createDecoder(data);
       const messageType = decoding.readVarUint(decoder);
@@ -455,6 +490,7 @@ export class CollabManager {
   }
 
   private async handleDisconnect(active: ActiveDoc, conn: ClientConnection) {
+    this.clearSessionExpiry(conn);
     active.connections.delete(conn.socket);
 
     if (conn.controlledClientIds.size > 0) {
@@ -512,6 +548,39 @@ export class CollabManager {
       return Buffer.concat(raw);
     }
     return null;
+  }
+
+  private scheduleSessionExpiry(conn: ClientConnection) {
+    this.clearSessionExpiry(conn);
+    if (!conn.sessionExpiresAt) {
+      return;
+    }
+
+    const remainingMs = conn.sessionExpiresAt.getTime() - Date.now();
+    if (remainingMs <= 0) {
+      conn.socket.close(4401, "Session expired");
+      return;
+    }
+
+    const delayMs = Math.min(remainingMs, MAX_TIMEOUT_MS);
+    conn.expiryTimer = setTimeout(() => {
+      conn.expiryTimer = null;
+      if (conn.sessionExpiresAt && conn.sessionExpiresAt.getTime() > Date.now()) {
+        this.scheduleSessionExpiry(conn);
+        return;
+      }
+      if (conn.socket.readyState === conn.socket.OPEN) {
+        conn.socket.close(4401, "Session expired");
+      }
+    }, delayMs);
+    conn.expiryTimer.unref?.();
+  }
+
+  private clearSessionExpiry(conn: ClientConnection) {
+    if (conn.expiryTimer) {
+      clearTimeout(conn.expiryTimer);
+      conn.expiryTimer = null;
+    }
   }
 
   private isClientConnection(value: unknown): value is ClientConnection {

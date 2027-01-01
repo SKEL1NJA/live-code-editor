@@ -40,12 +40,12 @@ export async function registerCollabRoutes(
         const { roomId, fileId } = parseOrThrow(CollabParamsSchema, request.params);
 
         const token = request.cookies[SESSION_COOKIE_NAME];
-        const user = await authService.getSessionUser(token);
-        if (!user) {
+        const session = await authService.getSessionInfo(token);
+        if (!session) {
           throw new HttpError(401, "UNAUTHORIZED", "Authentication required");
         }
 
-        const membership = await roomsService.requireMembership(roomId, user.id);
+        const membership = await roomsService.requireMembership(roomId, session.user.id);
 
         const file = await app.prisma.file.findFirst({
           where: { id: fileId, roomId },
@@ -58,9 +58,11 @@ export async function registerCollabRoutes(
         request.collabContext = {
           roomId,
           fileId,
-          userId: user.id,
-          displayName: user.displayName,
+          userId: session.user.id,
+          displayName: session.user.displayName,
           role: membership.role,
+          sessionId: session.sessionId,
+          sessionExpiresAt: session.expiresAt,
         };
       },
     },

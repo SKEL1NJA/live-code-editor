@@ -116,7 +116,9 @@ export async function buildApp(options: BuildAppOptions) {
     saveDebounceMs: collabSaveDebounceMs,
   });
 
-  const authService = new AuthService(app.prisma, env.SESSION_TTL_DAYS);
+  const authService = new AuthService(app.prisma, env.SESSION_TTL_DAYS, {
+    onSessionRevoked: (sessionId) => collabManager.revokeSession(sessionId),
+  });
   const roomsService = new RoomsService(app.prisma, {
     onMemberRoleUpdated: (roomId, userId, role) =>
       collabManager.updateRoomMemberRole(roomId, userId, role),
