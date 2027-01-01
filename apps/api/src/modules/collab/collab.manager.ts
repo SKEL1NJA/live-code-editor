@@ -12,6 +12,7 @@ export const MESSAGE_AWARENESS = 1;
 
 const PERSISTENCE_ORIGIN = Symbol("persistence");
 const DEFAULT_SAVE_DEBOUNCE_MS = 1000;
+const DEFAULT_MAX_SAVE_MULTIPLIER = 5;
 const MAX_SAVE_RETRY_DELAY_MS = 30_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
@@ -28,6 +29,7 @@ export interface ConnectionContext {
 export interface CollabManagerOptions {
   persistence?: CollabPersistence;
   saveDebounceMs?: number;
+  maxSaveDelayMs?: number;
   onError?: (error: unknown, context: { fileId: string }) => void;
 }
 
@@ -52,6 +54,7 @@ interface ActiveDoc {
   deleted: boolean;
   failedSaveCount: number;
   saveTimer: NodeJS.Timeout | null;
+  maxSaveTimer: NodeJS.Timeout | null;
   saveInFlight: Promise<void> | null;
 }
 
@@ -74,12 +77,17 @@ export class CollabManager {
   private readonly loadingDocs = new Map<string, Promise<ActiveDoc>>();
   private readonly persistence?: CollabPersistence;
   private readonly saveDebounceMs: number;
+  private readonly maxSaveDelayMs: number;
   private readonly onError?: (error: unknown, context: { fileId: string }) => void;
   private shuttingDown = false;
 
   constructor(options: CollabManagerOptions = {}) {
     this.persistence = options.persistence;
     this.saveDebounceMs = options.saveDebounceMs ?? DEFAULT_SAVE_DEBOUNCE_MS;
+    this.maxSaveDelayMs = Math.max(
+      options.maxSaveDelayMs ?? this.saveDebounceMs * DEFAULT_MAX_SAVE_MULTIPLIER,
+      this.saveDebounceMs
+    );
     this.onError = options.onError;
   }
 
@@ -248,10 +256,7 @@ export class CollabManager {
     }
     active.deleted = true;
     active.dirty = false;
-    if (active.saveTimer) {
-      clearTimeout(active.saveTimer);
-      active.saveTimer = null;
-    }
+    this.clearSaveTimers(active);
     for (const conn of active.connections.values()) {
       conn.socket.close(4404, "File deleted");
     }
@@ -266,10 +271,7 @@ export class CollabManager {
     this.shuttingDown = true;
     await this.flushAll();
     for (const active of this.docs.values()) {
-      if (active.saveTimer) {
-        clearTimeout(active.saveTimer);
-        active.saveTimer = null;
-      }
+      this.clearSaveTimers(active);
       for (const conn of active.connections.values()) {
         this.clearSessionExpiry(conn);
         conn.socket.close(1001, "Server shutting down");
@@ -333,6 +335,7 @@ export class CollabManager {
       deleted: false,
       failedSaveCount: 0,
       saveTimer: null,
+      maxSaveTimer: null,
       saveInFlight: null,
     };
 
@@ -400,6 +403,25 @@ export class CollabManager {
     return active;
   }
 
+  private clearSaveTimers(active: ActiveDoc) {
+    if (active.saveTimer) {
+      clearTimeout(active.saveTimer);
+      active.saveTimer = null;
+    }
+    if (active.maxSaveTimer) {
+      clearTimeout(active.maxSaveTimer);
+      active.maxSaveTimer = null;
+    }
+  }
+
+  private triggerScheduledFlush(active: ActiveDoc) {
+    if (active.connections.size === 0) {
+      void this.cleanupDoc(active);
+    } else {
+      void this.flushDoc(active);
+    }
+  }
+
   private scheduleSave(active: ActiveDoc) {
     if (!this.persistence || active.deleted || this.shuttingDown) {
       return;
@@ -409,12 +431,15 @@ export class CollabManager {
     }
     active.saveTimer = setTimeout(() => {
       active.saveTimer = null;
-      if (active.connections.size === 0) {
-        void this.cleanupDoc(active);
-      } else {
-        void this.flushDoc(active);
-      }
+      this.triggerScheduledFlush(active);
     }, this.saveDebounceMs);
+
+    if (!active.maxSaveTimer) {
+      active.maxSaveTimer = setTimeout(() => {
+        active.maxSaveTimer = null;
+        this.triggerScheduledFlush(active);
+      }, this.maxSaveDelayMs);
+    }
   }
 
   private scheduleSaveRetry(active: ActiveDoc) {
@@ -425,11 +450,7 @@ export class CollabManager {
     const retryDelayMs = Math.min(this.saveDebounceMs * 2 ** exponent, MAX_SAVE_RETRY_DELAY_MS);
     active.saveTimer = setTimeout(() => {
       active.saveTimer = null;
-      if (active.connections.size === 0) {
-        void this.cleanupDoc(active);
-      } else {
-        void this.flushDoc(active);
-      }
+      this.triggerScheduledFlush(active);
     }, retryDelayMs);
   }
 
@@ -438,10 +459,7 @@ export class CollabManager {
       return;
     }
 
-    if (active.saveTimer) {
-      clearTimeout(active.saveTimer);
-      active.saveTimer = null;
-    }
+    this.clearSaveTimers(active);
 
     if (active.saveInFlight) {
       try {
@@ -452,6 +470,7 @@ export class CollabManager {
     }
 
     while (active.dirty && !active.deleted) {
+      this.clearSaveTimers(active);
       active.dirty = false;
       const content = active.doc.getText("content").toString();
       const yjsState = Y.encodeStateAsUpdate(active.doc);
@@ -554,10 +573,7 @@ export class CollabManager {
     if (active.dirty && !active.deleted && !this.shuttingDown) {
       return;
     }
-    if (active.saveTimer) {
-      clearTimeout(active.saveTimer);
-      active.saveTimer = null;
-    }
+    this.clearSaveTimers(active);
     if (this.docs.get(active.fileId) === active) {
       active.awareness.destroy();
       active.doc.destroy();
