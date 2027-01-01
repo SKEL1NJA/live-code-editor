@@ -13,7 +13,11 @@ import { registerCollabRoutes } from "./modules/collab/collab.routes.js";
 import { DockerSandboxRunner, type CodeRunner } from "./modules/execution/docker.runner.js";
 import { registerExecutionRoutes } from "./modules/execution/execution.routes.js";
 import { ExecutionService } from "./modules/execution/execution.service.js";
-import { SlidingWindowRateLimiter } from "./modules/execution/rate-limiter.js";
+import {
+  ConcurrencyLimiter,
+  SlidingWindowRateLimiter,
+  type ConcurrencyLimiterOptions,
+} from "./modules/execution/rate-limiter.js";
 import { registerFilesRoutes } from "./modules/files/files.routes.js";
 import { FilesService } from "./modules/files/files.service.js";
 import { GeminiCodeReviewer, type CodeReviewer } from "./modules/review/gemini.reviewer.js";
@@ -33,6 +37,7 @@ export interface BuildAppOptions {
   collabOptions?: Omit<CollabManagerOptions, "persistence" | "onError">;
   codeRunner?: CodeRunner;
   executionRateLimit?: { maxRequests: number; windowMs: number };
+  executionConcurrency?: ConcurrencyLimiterOptions;
   codeReviewer?: CodeReviewer;
   reviewRateLimit?: { maxRequests: number; windowMs: number };
 }
@@ -46,6 +51,7 @@ export async function buildApp(options: BuildAppOptions) {
     collabOptions,
     codeRunner,
     executionRateLimit,
+    executionConcurrency,
     codeReviewer,
     reviewRateLimit,
   } = options;
@@ -171,12 +177,27 @@ export async function buildApp(options: BuildAppOptions) {
     new DockerSandboxRunner({
       image: env.SANDBOX_IMAGE,
       timeoutMs: env.EXECUTION_TIMEOUT_MS,
+      maxConcurrent: executionConcurrency?.maxConcurrent,
     });
   const rateLimiter = new SlidingWindowRateLimiter(
     executionRateLimit?.maxRequests ?? 10,
     executionRateLimit?.windowMs ?? 60_000
   );
-  const executionService = new ExecutionService(roomsService, filesService, runner, rateLimiter);
+  const executionConcurrencyLimiter = new ConcurrencyLimiter(
+    executionConcurrency ?? {
+      maxConcurrent: 4,
+      maxQueueSize: 4,
+      queueTimeoutMs: 10_000,
+      maxConcurrentPerKey: 2,
+    }
+  );
+  const executionService = new ExecutionService(
+    roomsService,
+    filesService,
+    runner,
+    rateLimiter,
+    executionConcurrencyLimiter
+  );
 
   const reviewer =
     codeReviewer ??

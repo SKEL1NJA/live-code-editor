@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { Language } from "@live-code-editor/shared";
+import { ConcurrencyLimiter } from "./rate-limiter.js";
 
 export interface ExecutionRequest {
   language: Language;
@@ -24,23 +25,40 @@ export interface DockerSandboxOptions {
   image: string;
   timeoutMs: number;
   maxOutputBytes?: number;
+  maxConcurrent?: number;
 }
 
 const DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024;
+const DEFAULT_MAX_CONCURRENT_CONTAINERS = 4;
 const TRUNCATION_NOTICE = "\n[output truncated]";
 
 export class DockerSandboxRunner implements CodeRunner {
   private readonly image: string;
   private readonly timeoutMs: number;
   private readonly maxOutputBytes: number;
+  private readonly concurrencyLimiter: ConcurrencyLimiter;
 
   constructor(options: DockerSandboxOptions) {
     this.image = options.image;
     this.timeoutMs = options.timeoutMs;
     this.maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+    const maxConcurrent = options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT_CONTAINERS;
+    this.concurrencyLimiter = new ConcurrencyLimiter({
+      maxConcurrent,
+      maxQueueSize: maxConcurrent * 2,
+    });
   }
 
   async execute(request: ExecutionRequest): Promise<ExecutionResult> {
+    const release = await this.concurrencyLimiter.acquire();
+    try {
+      return await this.runContainer(request);
+    } finally {
+      release();
+    }
+  }
+
+  private async runContainer(request: ExecutionRequest): Promise<ExecutionResult> {
     const containerName = `lce-sandbox-${randomUUID()}`;
     const pidsLimit = request.language === "java" ? "64" : "32";
     const memoryLimit = request.language === "java" ? "256m" : "128m";
