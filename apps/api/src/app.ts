@@ -118,6 +118,35 @@ export async function buildApp(options: BuildAppOptions) {
   collabManager = new CollabManager({
     persistence,
     saveDebounceMs: collabSaveDebounceMs,
+    verifyAccess: async ({ roomId, fileId, userId, sessionId }) => {
+      const [session, membership, file] = await Promise.all([
+        sessionId
+          ? app.prisma.session.findUnique({
+              where: { id: sessionId },
+              select: { expiresAt: true },
+            })
+          : Promise.resolve(null),
+        app.prisma.roomMember.findUnique({
+          where: { roomId_userId: { roomId, userId } },
+          select: { role: true },
+        }),
+        app.prisma.file.findFirst({
+          where: { id: fileId, roomId },
+          select: { id: true },
+        }),
+      ]);
+
+      if (sessionId && (!session || session.expiresAt <= new Date())) {
+        return { status: "unauthorized" };
+      }
+      if (!membership) {
+        return { status: "forbidden" };
+      }
+      if (!file) {
+        return { status: "not_found" };
+      }
+      return { status: "ok", role: membership.role };
+    },
     ...collabOptions,
     onError: (err, { fileId }) => {
       app.log.error({ err, fileId }, "Failed to persist collaborative document");

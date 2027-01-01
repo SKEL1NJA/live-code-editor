@@ -36,6 +36,10 @@ export interface ConnectionContext {
   sessionExpiresAt?: Date;
 }
 
+export type AccessVerificationResult =
+  | { status: "ok"; role: RoomRole }
+  | { status: "unauthorized" | "forbidden" | "not_found" };
+
 export interface CollabManagerOptions {
   persistence?: CollabPersistence;
   saveDebounceMs?: number;
@@ -49,6 +53,12 @@ export interface CollabManagerOptions {
   maxPendingBytes?: number;
   maxBufferedBytes?: number;
   maxDocumentChars?: number;
+  verifyAccess?: (ctx: {
+    roomId: string;
+    fileId: string;
+    userId: string;
+    sessionId?: string;
+  }) => Promise<AccessVerificationResult>;
   onError?: (error: unknown, context: { fileId: string }) => void;
 }
 
@@ -59,6 +69,8 @@ interface ClientConnection {
   userId: string;
   displayName: string;
   role: RoomRole;
+  roleUpdatedLive: boolean;
+  revoked: boolean;
   sessionId?: string;
   sessionExpiresAt?: Date;
   expiryTimer: NodeJS.Timeout | null;
@@ -105,6 +117,7 @@ export class CollabManager {
   private readonly maxPendingBytes: number;
   private readonly maxBufferedBytes: number;
   private readonly maxDocumentChars: number;
+  private readonly verifyAccess?: CollabManagerOptions["verifyAccess"];
   private readonly onError?: (error: unknown, context: { fileId: string }) => void;
   private shuttingDown = false;
 
@@ -129,6 +142,7 @@ export class CollabManager {
     this.maxPendingBytes = options.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES;
     this.maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES;
     this.maxDocumentChars = options.maxDocumentChars ?? DEFAULT_MAX_DOCUMENT_CHARS;
+    this.verifyAccess = options.verifyAccess;
     this.onError = options.onError;
   }
 
@@ -159,6 +173,8 @@ export class CollabManager {
       userId,
       displayName: ctx.displayName,
       role: ctx.role,
+      roleUpdatedLive: false,
+      revoked: false,
       sessionId: ctx.sessionId,
       sessionExpiresAt: ctx.sessionExpiresAt,
       expiryTimer: null,
@@ -221,14 +237,54 @@ export class CollabManager {
       void this.handleDisconnect(activeDoc, conn);
     });
 
-    void this.getOrLoadDoc(roomId, fileId)
-      .then((loaded) => {
-        if (closedBeforeReady || socket.readyState !== socket.OPEN) {
+    const accessCheckPromise = this.verifyAccess
+      ? this.verifyAccess({ roomId, fileId, userId, sessionId: ctx.sessionId })
+      : Promise.resolve(null);
+
+    void Promise.all([this.getOrLoadDoc(roomId, fileId), accessCheckPromise])
+      .then(([loaded, accessResult]) => {
+        if (closedBeforeReady || conn.revoked || socket.readyState !== socket.OPEN) {
           this.allConnections.delete(conn);
           this.clearSessionExpiry(conn);
+          pendingMessages.length = 0;
+          pendingBytes = 0;
           if (loaded.connections.size === 0) {
             void this.cleanupDoc(loaded);
           }
+          return;
+        }
+
+        if (accessResult !== null) {
+          if (accessResult.status !== "ok") {
+            conn.revoked = true;
+            this.allConnections.delete(conn);
+            this.clearSessionExpiry(conn);
+            pendingMessages.length = 0;
+            pendingBytes = 0;
+            if (accessResult.status === "unauthorized") {
+              socket.close(4401, "Session revoked");
+            } else if (accessResult.status === "forbidden") {
+              socket.close(4403, "Membership revoked");
+            } else {
+              socket.close(4404, "File deleted");
+            }
+            if (loaded.connections.size === 0) {
+              void this.cleanupDoc(loaded);
+            }
+            return;
+          }
+          if (!conn.roleUpdatedLive) {
+            conn.role = accessResult.role;
+          }
+        }
+
+        if (loaded.deleted) {
+          conn.revoked = true;
+          this.allConnections.delete(conn);
+          this.clearSessionExpiry(conn);
+          pendingMessages.length = 0;
+          pendingBytes = 0;
+          socket.close(4404, "File deleted");
           return;
         }
 
@@ -283,6 +339,12 @@ export class CollabManager {
   updateRoomMemberRole(roomId: string, userId: string, newRole: RoomRole) {
     const normalizedRoomId = normalizeId(roomId);
     const normalizedUserId = normalizeId(userId);
+    for (const conn of this.allConnections) {
+      if (conn.roomId === normalizedRoomId && conn.userId === normalizedUserId) {
+        conn.role = newRole;
+        conn.roleUpdatedLive = true;
+      }
+    }
     for (const active of this.docs.values()) {
       if (active.roomId !== normalizedRoomId) {
         continue;
@@ -292,6 +354,7 @@ export class CollabManager {
           continue;
         }
         conn.role = newRole;
+        conn.roleUpdatedLive = true;
         const updatedClientIds: number[] = [];
         for (const clientId of conn.controlledClientIds) {
           const state = active.awareness.states.get(clientId);
@@ -312,9 +375,18 @@ export class CollabManager {
   }
 
   revokeSession(sessionId: string) {
+    for (const conn of Array.from(this.allConnections)) {
+      if (conn.sessionId === sessionId) {
+        conn.revoked = true;
+        this.allConnections.delete(conn);
+        this.clearSessionExpiry(conn);
+        conn.socket.close(4401, "Session revoked");
+      }
+    }
     for (const active of this.docs.values()) {
       for (const conn of active.connections.values()) {
         if (conn.sessionId === sessionId) {
+          conn.revoked = true;
           this.clearSessionExpiry(conn);
           conn.socket.close(4401, "Session revoked");
         }
@@ -325,12 +397,22 @@ export class CollabManager {
   revokeRoomMember(roomId: string, userId: string) {
     const normalizedRoomId = normalizeId(roomId);
     const normalizedUserId = normalizeId(userId);
+    for (const conn of Array.from(this.allConnections)) {
+      if (conn.roomId === normalizedRoomId && conn.userId === normalizedUserId) {
+        conn.revoked = true;
+        this.allConnections.delete(conn);
+        this.clearSessionExpiry(conn);
+        conn.socket.close(4403, "Membership revoked");
+      }
+    }
     for (const active of this.docs.values()) {
       if (active.roomId !== normalizedRoomId) {
         continue;
       }
       for (const conn of active.connections.values()) {
         if (conn.userId === normalizedUserId) {
+          conn.revoked = true;
+          this.clearSessionExpiry(conn);
           conn.socket.close(4403, "Membership revoked");
         }
       }
@@ -338,7 +420,16 @@ export class CollabManager {
   }
 
   closeFileConnections(fileId: string) {
-    const active = this.docs.get(normalizeId(fileId));
+    const normalizedFileId = normalizeId(fileId);
+    for (const conn of Array.from(this.allConnections)) {
+      if (conn.fileId === normalizedFileId) {
+        conn.revoked = true;
+        this.allConnections.delete(conn);
+        this.clearSessionExpiry(conn);
+        conn.socket.close(4404, "File deleted");
+      }
+    }
+    const active = this.docs.get(normalizedFileId);
     if (!active) {
       return;
     }
@@ -346,6 +437,8 @@ export class CollabManager {
     active.dirty = false;
     this.clearSaveTimers(active);
     for (const conn of active.connections.values()) {
+      conn.revoked = true;
+      this.clearSessionExpiry(conn);
       conn.socket.close(4404, "File deleted");
     }
   }
