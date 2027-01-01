@@ -29,6 +29,7 @@ export interface PresenceUser {
 export interface CollabSnapshot {
   status: CollabStatus;
   hasSynced: boolean;
+  hasUnsyncedChanges: boolean;
   closeReason: CollabCloseReason | null;
   attempt: number;
   presence: PresenceUser[];
@@ -58,6 +59,7 @@ const ACCESS_REASONS: Partial<Record<AccessCheckResult, CollabCloseReason>> = {
 export const IDLE_SNAPSHOT: CollabSnapshot = {
   status: "connecting",
   hasSynced: false,
+  hasUnsyncedChanges: false,
   closeReason: null,
   attempt: 0,
   presence: [],
@@ -92,6 +94,12 @@ export class CollabClient {
 
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === this.remoteOrigin) {
+        return;
+      }
+      if (!this.socket || this.socket.readyState !== SOCKET_OPEN) {
+        if (!this.snapshot.hasUnsyncedChanges) {
+          this.update({ hasUnsyncedChanges: true });
+        }
         return;
       }
       const encoder = encoding.createEncoder();
@@ -259,8 +267,10 @@ export class CollabClient {
         if (encoding.length(encoder) > 1) {
           this.send(encoding.toUint8Array(encoder));
         }
-        if (syncType === syncProtocol.messageYjsSyncStep2 && !this.snapshot.hasSynced) {
-          this.update({ hasSynced: true });
+        if (syncType === syncProtocol.messageYjsSyncStep2) {
+          if (!this.snapshot.hasSynced || this.snapshot.hasUnsyncedChanges) {
+            this.update({ hasSynced: true, hasUnsyncedChanges: false });
+          }
         }
         return;
       }

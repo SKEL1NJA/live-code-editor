@@ -50,10 +50,18 @@ export function useCollab({ roomId, fileId, userId, displayName }: UseCollabArgs
     setClient(next);
 
     const handleOnline = () => next.retryNow();
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (next.getSnapshot().hasUnsyncedChanges) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    };
     window.addEventListener("online", handleOnline);
+    window.addEventListener("beforeunload", handleBeforeUnload);
 
     return () => {
       window.removeEventListener("online", handleOnline);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
       next.destroy();
       setClient(null);
     };

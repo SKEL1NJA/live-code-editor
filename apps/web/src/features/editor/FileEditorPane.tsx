@@ -184,6 +184,19 @@ export function FileEditorPane({
     []
   );
 
+  function handleSelectFile(nextFileId: string) {
+    if (
+      nextFileId !== file.id &&
+      snapshot.hasUnsyncedChanges &&
+      !window.confirm(
+        "You have unsynced edits in this open tab while disconnected. Switching files will discard them. Switch anyway?"
+      )
+    ) {
+      return;
+    }
+    onSelectFile(nextFileId);
+  }
+
   function handleDownload() {
     const content = client?.text.toString() ?? "";
     const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
@@ -297,7 +310,7 @@ export function FileEditorPane({
             <FileSwitcher
               files={files}
               activeFile={file}
-              onSelect={onSelectFile}
+              onSelect={handleSelectFile}
             />
             {canEdit ? (
               <button
@@ -371,8 +384,9 @@ export function FileEditorPane({
             role="status"
             className="shrink-0 border-b border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
           >
-            Connection lost. Your changes are kept on this device and will sync when the
-            connection returns.
+            Connection lost — reconnecting. Unsynced edits stay in memory in this open
+            tab only and will be lost if you switch files, refresh, or close the tab
+            before reconnecting.
           </div>
         ) : null}
 
