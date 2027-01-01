@@ -114,6 +114,9 @@ export async function buildApp(options: BuildAppOptions) {
   collabManager = new CollabManager({
     persistence,
     saveDebounceMs: collabSaveDebounceMs,
+    onError: (err, { fileId }) => {
+      app.log.error({ err, fileId }, "Failed to persist collaborative document");
+    },
   });
 
   const authService = new AuthService(app.prisma, env.SESSION_TTL_DAYS, {

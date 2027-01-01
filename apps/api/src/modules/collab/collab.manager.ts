@@ -12,6 +12,7 @@ export const MESSAGE_AWARENESS = 1;
 
 const PERSISTENCE_ORIGIN = Symbol("persistence");
 const DEFAULT_SAVE_DEBOUNCE_MS = 1000;
+const MAX_SAVE_RETRY_DELAY_MS = 30_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export interface ConnectionContext {
@@ -27,6 +28,7 @@ export interface ConnectionContext {
 export interface CollabManagerOptions {
   persistence?: CollabPersistence;
   saveDebounceMs?: number;
+  onError?: (error: unknown, context: { fileId: string }) => void;
 }
 
 interface ClientConnection {
@@ -48,6 +50,7 @@ interface ActiveDoc {
   connections: Map<WebSocket, ClientConnection>;
   dirty: boolean;
   deleted: boolean;
+  failedSaveCount: number;
   saveTimer: NodeJS.Timeout | null;
   saveInFlight: Promise<void> | null;
 }
@@ -71,11 +74,13 @@ export class CollabManager {
   private readonly loadingDocs = new Map<string, Promise<ActiveDoc>>();
   private readonly persistence?: CollabPersistence;
   private readonly saveDebounceMs: number;
+  private readonly onError?: (error: unknown, context: { fileId: string }) => void;
   private shuttingDown = false;
 
   constructor(options: CollabManagerOptions = {}) {
     this.persistence = options.persistence;
     this.saveDebounceMs = options.saveDebounceMs ?? DEFAULT_SAVE_DEBOUNCE_MS;
+    this.onError = options.onError;
   }
 
   attachConnection(socket: WebSocket, ctx: ConnectionContext) {
@@ -326,6 +331,7 @@ export class CollabManager {
       connections: new Map(),
       dirty: false,
       deleted: false,
+      failedSaveCount: 0,
       saveTimer: null,
       saveInFlight: null,
     };
@@ -395,7 +401,7 @@ export class CollabManager {
   }
 
   private scheduleSave(active: ActiveDoc) {
-    if (!this.persistence || active.deleted) {
+    if (!this.persistence || active.deleted || this.shuttingDown) {
       return;
     }
     if (active.saveTimer) {
@@ -403,8 +409,28 @@ export class CollabManager {
     }
     active.saveTimer = setTimeout(() => {
       active.saveTimer = null;
-      void this.flushDoc(active);
+      if (active.connections.size === 0) {
+        void this.cleanupDoc(active);
+      } else {
+        void this.flushDoc(active);
+      }
     }, this.saveDebounceMs);
+  }
+
+  private scheduleSaveRetry(active: ActiveDoc) {
+    if (!this.persistence || active.deleted || this.shuttingDown || active.saveTimer) {
+      return;
+    }
+    const exponent = Math.min(Math.max(active.failedSaveCount - 1, 0), 5);
+    const retryDelayMs = Math.min(this.saveDebounceMs * 2 ** exponent, MAX_SAVE_RETRY_DELAY_MS);
+    active.saveTimer = setTimeout(() => {
+      active.saveTimer = null;
+      if (active.connections.size === 0) {
+        void this.cleanupDoc(active);
+      } else {
+        void this.flushDoc(active);
+      }
+    }, retryDelayMs);
   }
 
   private async flushDoc(active: ActiveDoc): Promise<void> {
@@ -418,7 +444,11 @@ export class CollabManager {
     }
 
     if (active.saveInFlight) {
-      await active.saveInFlight;
+      try {
+        await active.saveInFlight;
+      } catch {
+        // Handled by the original in-flight flush call
+      }
     }
 
     while (active.dirty && !active.deleted) {
@@ -430,6 +460,15 @@ export class CollabManager {
       active.saveInFlight = writePromise;
       try {
         await writePromise;
+        active.failedSaveCount = 0;
+      } catch (error) {
+        if (!active.deleted) {
+          active.dirty = true;
+          active.failedSaveCount += 1;
+        }
+        this.onError?.(error, { fileId: active.fileId });
+        this.scheduleSaveRetry(active);
+        break;
       } finally {
         if (active.saveInFlight === writePromise) {
           active.saveInFlight = null;
@@ -510,6 +549,9 @@ export class CollabManager {
   private async cleanupDoc(active: ActiveDoc) {
     await this.flushDoc(active);
     if (active.connections.size > 0) {
+      return;
+    }
+    if (active.dirty && !active.deleted && !this.shuttingDown) {
       return;
     }
     if (active.saveTimer) {
