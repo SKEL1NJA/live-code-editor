@@ -7,6 +7,7 @@ import {
 import { HttpError } from "../../lib/http-error.js";
 
 export const MAX_REVIEW_CODE_CHARS = 100_000;
+export const DEFAULT_MAX_REVIEW_OUTPUT_TOKENS = 2048;
 
 export interface CodeReviewRequest {
   language: Language;
@@ -22,6 +23,7 @@ export interface GeminiCodeReviewerOptions {
   apiKey?: string;
   model: string;
   timeoutMs: number;
+  maxOutputTokens?: number;
   maxRetries?: number;
   retryBaseDelayMs?: number;
   fetchFn?: typeof fetch;
@@ -145,6 +147,7 @@ export class GeminiCodeReviewer implements CodeReviewer {
   private readonly apiKey: string | undefined;
   private readonly model: string;
   private readonly timeoutMs: number;
+  private readonly maxOutputTokens: number;
   private readonly maxRetries: number;
   private readonly retryBaseDelayMs: number;
   private readonly fetchFn: typeof fetch;
@@ -153,6 +156,10 @@ export class GeminiCodeReviewer implements CodeReviewer {
     this.apiKey = options.apiKey?.trim() || undefined;
     this.model = options.model.trim().replace(/^models\//, "");
     this.timeoutMs = options.timeoutMs;
+    this.maxOutputTokens = Math.max(
+      1,
+      options.maxOutputTokens ?? DEFAULT_MAX_REVIEW_OUTPUT_TOKENS
+    );
     this.maxRetries = options.maxRetries ?? 2;
     this.retryBaseDelayMs = options.retryBaseDelayMs ?? 800;
     this.fetchFn = options.fetchFn ?? fetch;
@@ -186,6 +193,7 @@ export class GeminiCodeReviewer implements CodeReviewer {
       generationConfig: {
         responseMimeType: "application/json",
         responseSchema: GEMINI_RESPONSE_SCHEMA,
+        maxOutputTokens: this.maxOutputTokens,
       },
     });
 

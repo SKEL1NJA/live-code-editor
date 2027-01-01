@@ -22,7 +22,7 @@ import { registerFilesRoutes } from "./modules/files/files.routes.js";
 import { FilesService } from "./modules/files/files.service.js";
 import { GeminiCodeReviewer, type CodeReviewer } from "./modules/review/gemini.reviewer.js";
 import { registerReviewRoutes } from "./modules/review/review.routes.js";
-import { ReviewService } from "./modules/review/review.service.js";
+import { ReviewService, type ReviewServiceOptions } from "./modules/review/review.service.js";
 import { registerRoomsRoutes } from "./modules/rooms/rooms.routes.js";
 import { RoomsService } from "./modules/rooms/rooms.service.js";
 import { registerPrisma } from "./plugins/prisma.js";
@@ -40,6 +40,8 @@ export interface BuildAppOptions {
   executionConcurrency?: ConcurrencyLimiterOptions;
   codeReviewer?: CodeReviewer;
   reviewRateLimit?: { maxRequests: number; windowMs: number };
+  reviewProtection?: ReviewServiceOptions;
+  maxReviewOutputTokens?: number;
 }
 
 export async function buildApp(options: BuildAppOptions) {
@@ -54,6 +56,8 @@ export async function buildApp(options: BuildAppOptions) {
     executionConcurrency,
     codeReviewer,
     reviewRateLimit,
+    reviewProtection,
+    maxReviewOutputTokens,
   } = options;
 
   const app = Fastify({ logger });
@@ -216,12 +220,19 @@ export async function buildApp(options: BuildAppOptions) {
       apiKey: env.GEMINI_API_KEY,
       model: env.GEMINI_MODEL,
       timeoutMs: env.REVIEW_TIMEOUT_MS,
+      maxOutputTokens: maxReviewOutputTokens,
     });
   const reviewLimiter = new SlidingWindowRateLimiter(
     reviewRateLimit?.maxRequests ?? 5,
     reviewRateLimit?.windowMs ?? 60_000
   );
-  const reviewService = new ReviewService(roomsService, filesService, reviewer, reviewLimiter);
+  const reviewService = new ReviewService(
+    roomsService,
+    filesService,
+    reviewer,
+    reviewLimiter,
+    reviewProtection
+  );
 
   await registerAuthRoutes(app, {
     authService,
