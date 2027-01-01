@@ -16,6 +16,16 @@ const DEFAULT_MAX_SAVE_MULTIPLIER = 5;
 const MAX_SAVE_RETRY_DELAY_MS = 30_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
+const DEFAULT_MAX_CONNECTIONS_PER_USER = 20;
+const DEFAULT_MAX_CONNECTIONS_PER_DOC = 50;
+const DEFAULT_MAX_TOTAL_CONNECTIONS = 1000;
+const DEFAULT_MAX_MESSAGES_PER_WINDOW = 120;
+const DEFAULT_MESSAGE_WINDOW_MS = 1000;
+const DEFAULT_MAX_PENDING_MESSAGES = 64;
+const DEFAULT_MAX_PENDING_BYTES = 512 * 1024;
+const DEFAULT_MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
+const DEFAULT_MAX_DOCUMENT_CHARS = 500_000;
+
 export interface ConnectionContext {
   roomId: string;
   fileId: string;
@@ -30,17 +40,30 @@ export interface CollabManagerOptions {
   persistence?: CollabPersistence;
   saveDebounceMs?: number;
   maxSaveDelayMs?: number;
+  maxConnectionsPerUser?: number;
+  maxConnectionsPerDoc?: number;
+  maxTotalConnections?: number;
+  maxMessagesPerWindow?: number;
+  messageWindowMs?: number;
+  maxPendingMessages?: number;
+  maxPendingBytes?: number;
+  maxBufferedBytes?: number;
+  maxDocumentChars?: number;
   onError?: (error: unknown, context: { fileId: string }) => void;
 }
 
 interface ClientConnection {
   socket: WebSocket;
+  roomId: string;
+  fileId: string;
   userId: string;
   displayName: string;
   role: RoomRole;
   sessionId?: string;
   sessionExpiresAt?: Date;
   expiryTimer: NodeJS.Timeout | null;
+  windowStartMs: number;
+  messagesInWindow: number;
   controlledClientIds: Set<number>;
 }
 
@@ -66,18 +89,22 @@ function normalizeId(id: string): string {
   return id.toLowerCase();
 }
 
-function sendBinary(socket: WebSocket, payload: Uint8Array) {
-  if (socket.readyState === socket.OPEN) {
-    socket.send(payload);
-  }
-}
-
 export class CollabManager {
   private readonly docs = new Map<string, ActiveDoc>();
   private readonly loadingDocs = new Map<string, Promise<ActiveDoc>>();
+  private readonly allConnections = new Set<ClientConnection>();
   private readonly persistence?: CollabPersistence;
   private readonly saveDebounceMs: number;
   private readonly maxSaveDelayMs: number;
+  private readonly maxConnectionsPerUser: number;
+  private readonly maxConnectionsPerDoc: number;
+  private readonly maxTotalConnections: number;
+  private readonly maxMessagesPerWindow: number;
+  private readonly messageWindowMs: number;
+  private readonly maxPendingMessages: number;
+  private readonly maxPendingBytes: number;
+  private readonly maxBufferedBytes: number;
+  private readonly maxDocumentChars: number;
   private readonly onError?: (error: unknown, context: { fileId: string }) => void;
   private shuttingDown = false;
 
@@ -88,6 +115,20 @@ export class CollabManager {
       options.maxSaveDelayMs ?? this.saveDebounceMs * DEFAULT_MAX_SAVE_MULTIPLIER,
       this.saveDebounceMs
     );
+    this.maxConnectionsPerUser =
+      options.maxConnectionsPerUser ?? DEFAULT_MAX_CONNECTIONS_PER_USER;
+    this.maxConnectionsPerDoc =
+      options.maxConnectionsPerDoc ?? DEFAULT_MAX_CONNECTIONS_PER_DOC;
+    this.maxTotalConnections =
+      options.maxTotalConnections ?? DEFAULT_MAX_TOTAL_CONNECTIONS;
+    this.maxMessagesPerWindow =
+      options.maxMessagesPerWindow ?? DEFAULT_MAX_MESSAGES_PER_WINDOW;
+    this.messageWindowMs = options.messageWindowMs ?? DEFAULT_MESSAGE_WINDOW_MS;
+    this.maxPendingMessages =
+      options.maxPendingMessages ?? DEFAULT_MAX_PENDING_MESSAGES;
+    this.maxPendingBytes = options.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES;
+    this.maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES;
+    this.maxDocumentChars = options.maxDocumentChars ?? DEFAULT_MAX_DOCUMENT_CHARS;
     this.onError = options.onError;
   }
 
@@ -100,21 +141,33 @@ export class CollabManager {
     const roomId = normalizeId(ctx.roomId);
     const fileId = normalizeId(ctx.fileId);
     const userId = normalizeId(ctx.userId);
+
+    if (!this.canAcceptConnection(userId, fileId)) {
+      socket.close(1008, "Connection limit exceeded");
+      return;
+    }
+
     const pendingMessages: Uint8Array[] = [];
+    let pendingBytes = 0;
     let closedBeforeReady = false;
     let activeDoc: ActiveDoc | null = null;
 
     const conn: ClientConnection = {
       socket,
+      roomId,
+      fileId,
       userId,
       displayName: ctx.displayName,
       role: ctx.role,
       sessionId: ctx.sessionId,
       sessionExpiresAt: ctx.sessionExpiresAt,
       expiryTimer: null,
+      windowStartMs: Date.now(),
+      messagesInWindow: 0,
       controlledClientIds: new Set<number>(),
     };
 
+    this.allConnections.add(conn);
     this.scheduleSessionExpiry(conn);
 
     socket.on("message", (raw: Buffer | ArrayBuffer | Buffer[]) => {
@@ -122,20 +175,47 @@ export class CollabManager {
       if (!data) {
         return;
       }
+      if (!this.consumeMessageQuota(conn)) {
+        pendingMessages.length = 0;
+        pendingBytes = 0;
+        if (!activeDoc) {
+          closedBeforeReady = true;
+          this.allConnections.delete(conn);
+        }
+        this.clearSessionExpiry(conn);
+        socket.close(1008, "Message rate limit exceeded");
+        return;
+      }
       if (!activeDoc) {
+        if (
+          pendingMessages.length + 1 > this.maxPendingMessages ||
+          pendingBytes + data.byteLength > this.maxPendingBytes
+        ) {
+          pendingMessages.length = 0;
+          pendingBytes = 0;
+          closedBeforeReady = true;
+          this.allConnections.delete(conn);
+          this.clearSessionExpiry(conn);
+          socket.close(1008, "Pending message limit exceeded");
+          return;
+        }
         pendingMessages.push(data);
+        pendingBytes += data.byteLength;
         return;
       }
       this.handleMessage(activeDoc, conn, data);
     });
 
     socket.on("close", () => {
+      this.allConnections.delete(conn);
       this.clearSessionExpiry(conn);
       if (this.shuttingDown) {
         return;
       }
       if (!activeDoc) {
         closedBeforeReady = true;
+        pendingMessages.length = 0;
+        pendingBytes = 0;
         return;
       }
       void this.handleDisconnect(activeDoc, conn);
@@ -144,6 +224,8 @@ export class CollabManager {
     void this.getOrLoadDoc(roomId, fileId)
       .then((loaded) => {
         if (closedBeforeReady || socket.readyState !== socket.OPEN) {
+          this.allConnections.delete(conn);
+          this.clearSessionExpiry(conn);
           if (loaded.connections.size === 0) {
             void this.cleanupDoc(loaded);
           }
@@ -156,10 +238,10 @@ export class CollabManager {
         const syncEncoder = encoding.createEncoder();
         encoding.writeVarUint(syncEncoder, MESSAGE_SYNC);
         syncProtocol.writeSyncStep1(syncEncoder, loaded.doc);
-        sendBinary(socket, encoding.toUint8Array(syncEncoder));
+        this.sendBinary(conn, encoding.toUint8Array(syncEncoder));
 
         const existingStates = loaded.awareness.getStates();
-        if (existingStates.size > 0) {
+        if (existingStates.size > 0 && socket.readyState === socket.OPEN) {
           const awarenessEncoder = encoding.createEncoder();
           encoding.writeVarUint(awarenessEncoder, MESSAGE_AWARENESS);
           encoding.writeVarUint8Array(
@@ -169,15 +251,21 @@ export class CollabManager {
               Array.from(existingStates.keys())
             )
           );
-          sendBinary(socket, encoding.toUint8Array(awarenessEncoder));
+          this.sendBinary(conn, encoding.toUint8Array(awarenessEncoder));
         }
 
         for (const buffered of pendingMessages) {
+          if (socket.readyState !== socket.OPEN) {
+            break;
+          }
           this.handleMessage(loaded, conn, buffered);
         }
         pendingMessages.length = 0;
+        pendingBytes = 0;
       })
       .catch(() => {
+        this.allConnections.delete(conn);
+        this.clearSessionExpiry(conn);
         if (socket.readyState === socket.OPEN) {
           socket.close(1011, "Failed to load document");
         }
@@ -270,11 +358,20 @@ export class CollabManager {
   async closeAll(): Promise<void> {
     this.shuttingDown = true;
     await this.flushAll();
+    for (const conn of this.allConnections) {
+      this.clearSessionExpiry(conn);
+      if (conn.socket.readyState === conn.socket.OPEN) {
+        conn.socket.close(1001, "Server shutting down");
+      }
+    }
+    this.allConnections.clear();
     for (const active of this.docs.values()) {
       this.clearSaveTimers(active);
       for (const conn of active.connections.values()) {
         this.clearSessionExpiry(conn);
-        conn.socket.close(1001, "Server shutting down");
+        if (conn.socket.readyState === conn.socket.OPEN) {
+          conn.socket.close(1001, "Server shutting down");
+        }
       }
       active.awareness.destroy();
       active.doc.destroy();
@@ -356,7 +453,7 @@ export class CollabManager {
 
       for (const conn of active.connections.values()) {
         if (conn !== origin) {
-          sendBinary(conn.socket, payload);
+          this.sendBinary(conn, payload);
         }
       }
     });
@@ -508,7 +605,7 @@ export class CollabManager {
       const messageType = decoding.readVarUint(decoder);
 
       if (messageType === MESSAGE_SYNC) {
-        this.handleSyncMessage(active, conn, decoder);
+        this.handleSyncMessage(active, conn, decoder, data);
         return;
       }
 
@@ -524,7 +621,8 @@ export class CollabManager {
   private handleSyncMessage(
     active: ActiveDoc,
     conn: ClientConnection,
-    decoder: decoding.Decoder
+    decoder: decoding.Decoder,
+    rawData: Uint8Array
   ) {
     const syncMessageType = decoding.readVarUint(decoder);
 
@@ -532,12 +630,23 @@ export class CollabManager {
       const encoder = encoding.createEncoder();
       encoding.writeVarUint(encoder, MESSAGE_SYNC);
       syncProtocol.readSyncStep1(decoder, encoder, active.doc);
-      sendBinary(conn.socket, encoding.toUint8Array(encoder));
+      this.sendBinary(conn, encoding.toUint8Array(encoder));
       return;
     }
 
     if (!canWrite(conn.role)) {
       return;
+    }
+
+    if (
+      syncMessageType === syncProtocol.messageYjsSyncStep2 ||
+      syncMessageType === syncProtocol.messageYjsUpdate
+    ) {
+      if (this.exceedsDocumentSizeLimit(active, syncMessageType, rawData)) {
+        this.clearSessionExpiry(conn);
+        conn.socket.close(1009, "Document size limit exceeded");
+        return;
+      }
     }
 
     if (syncMessageType === syncProtocol.messageYjsSyncStep2) {
@@ -547,7 +656,84 @@ export class CollabManager {
     }
   }
 
+  private exceedsDocumentSizeLimit(
+    active: ActiveDoc,
+    syncMessageType: number,
+    rawData: Uint8Array
+  ): boolean {
+    const currentLength = active.doc.getText("content").length;
+    if (currentLength + rawData.byteLength <= this.maxDocumentChars) {
+      return false;
+    }
+
+    const tempDoc = new Y.Doc();
+    try {
+      Y.applyUpdate(tempDoc, Y.encodeStateAsUpdate(active.doc));
+      const tempDecoder = decoding.createDecoder(rawData);
+      decoding.readVarUint(tempDecoder);
+      decoding.readVarUint(tempDecoder);
+      if (syncMessageType === syncProtocol.messageYjsSyncStep2) {
+        syncProtocol.readSyncStep2(tempDecoder, tempDoc, null);
+      } else {
+        syncProtocol.readUpdate(tempDecoder, tempDoc, null);
+      }
+      return tempDoc.getText("content").length > this.maxDocumentChars;
+    } finally {
+      tempDoc.destroy();
+    }
+  }
+
+  private canAcceptConnection(userId: string, fileId: string): boolean {
+    if (this.allConnections.size >= this.maxTotalConnections) {
+      return false;
+    }
+
+    let userConnections = 0;
+    let docConnections = 0;
+    for (const existing of this.allConnections) {
+      if (existing.userId === userId) {
+        userConnections += 1;
+        if (userConnections >= this.maxConnectionsPerUser) {
+          return false;
+        }
+      }
+      if (existing.fileId === fileId) {
+        docConnections += 1;
+        if (docConnections >= this.maxConnectionsPerDoc) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  }
+
+  private consumeMessageQuota(conn: ClientConnection): boolean {
+    const now = Date.now();
+    if (now - conn.windowStartMs >= this.messageWindowMs) {
+      conn.windowStartMs = now;
+      conn.messagesInWindow = 0;
+    }
+    conn.messagesInWindow += 1;
+    return conn.messagesInWindow <= this.maxMessagesPerWindow;
+  }
+
+  private sendBinary(conn: ClientConnection, payload: Uint8Array) {
+    if (conn.socket.readyState !== conn.socket.OPEN) {
+      return;
+    }
+    const buffered =
+      typeof conn.socket.bufferedAmount === "number" ? conn.socket.bufferedAmount : 0;
+    if (buffered + payload.byteLength > this.maxBufferedBytes) {
+      this.clearSessionExpiry(conn);
+      conn.socket.close(1008, "Outgoing buffer limit exceeded");
+      return;
+    }
+    conn.socket.send(payload);
+  }
+
   private async handleDisconnect(active: ActiveDoc, conn: ClientConnection) {
+    this.allConnections.delete(conn);
     this.clearSessionExpiry(conn);
     active.connections.delete(conn.socket);
 
@@ -591,7 +777,7 @@ export class CollabManager {
     const payload = encoding.toUint8Array(encoder);
 
     for (const conn of active.connections.values()) {
-      sendBinary(conn.socket, payload);
+      this.sendBinary(conn, payload);
     }
   }
 

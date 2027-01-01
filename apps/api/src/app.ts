@@ -7,7 +7,7 @@ import type { Env } from "./config/env.js";
 import { HttpError } from "./lib/http-error.js";
 import { registerAuthRoutes } from "./modules/auth/auth.routes.js";
 import { AuthService } from "./modules/auth/auth.service.js";
-import { CollabManager } from "./modules/collab/collab.manager.js";
+import { CollabManager, type CollabManagerOptions } from "./modules/collab/collab.manager.js";
 import { PrismaCollabPersistence } from "./modules/collab/collab.persistence.js";
 import { registerCollabRoutes } from "./modules/collab/collab.routes.js";
 import { DockerSandboxRunner, type CodeRunner } from "./modules/execution/docker.runner.js";
@@ -23,11 +23,14 @@ import { registerRoomsRoutes } from "./modules/rooms/rooms.routes.js";
 import { RoomsService } from "./modules/rooms/rooms.service.js";
 import { registerPrisma } from "./plugins/prisma.js";
 
+export const MAX_WS_PAYLOAD_BYTES = 1024 * 1024;
+
 export interface BuildAppOptions {
   env: Env;
   prisma?: PrismaClient;
   logger?: boolean;
   collabSaveDebounceMs?: number;
+  collabOptions?: Omit<CollabManagerOptions, "persistence" | "onError">;
   codeRunner?: CodeRunner;
   executionRateLimit?: { maxRequests: number; windowMs: number };
   codeReviewer?: CodeReviewer;
@@ -40,6 +43,7 @@ export async function buildApp(options: BuildAppOptions) {
     prisma,
     logger = env.NODE_ENV !== "test",
     collabSaveDebounceMs,
+    collabOptions,
     codeRunner,
     executionRateLimit,
     codeReviewer,
@@ -58,7 +62,7 @@ export async function buildApp(options: BuildAppOptions) {
   await app.register(cookie);
   await app.register(websocket, {
     options: {
-      maxPayload: 1024 * 1024,
+      maxPayload: MAX_WS_PAYLOAD_BYTES,
     },
   });
 
@@ -114,6 +118,7 @@ export async function buildApp(options: BuildAppOptions) {
   collabManager = new CollabManager({
     persistence,
     saveDebounceMs: collabSaveDebounceMs,
+    ...collabOptions,
     onError: (err, { fileId }) => {
       app.log.error({ err, fileId }, "Failed to persist collaborative document");
     },
