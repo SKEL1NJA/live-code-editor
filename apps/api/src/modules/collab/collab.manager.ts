@@ -50,6 +50,10 @@ function canWrite(role: RoomRole): boolean {
   return role === "OWNER" || role === "EDITOR";
 }
 
+function normalizeId(id: string): string {
+  return id.toLowerCase();
+}
+
 function sendBinary(socket: WebSocket, payload: Uint8Array) {
   if (socket.readyState === socket.OPEN) {
     socket.send(payload);
@@ -69,13 +73,16 @@ export class CollabManager {
   }
 
   attachConnection(socket: WebSocket, ctx: ConnectionContext) {
+    const roomId = normalizeId(ctx.roomId);
+    const fileId = normalizeId(ctx.fileId);
+    const userId = normalizeId(ctx.userId);
     const pendingMessages: Uint8Array[] = [];
     let closedBeforeReady = false;
     let activeDoc: ActiveDoc | null = null;
 
     const conn: ClientConnection = {
       socket,
-      userId: ctx.userId,
+      userId,
       displayName: ctx.displayName,
       role: ctx.role,
       controlledClientIds: new Set<number>(),
@@ -104,7 +111,7 @@ export class CollabManager {
       void this.handleDisconnect(activeDoc, conn);
     });
 
-    void this.getOrLoadDoc(ctx.roomId, ctx.fileId)
+    void this.getOrLoadDoc(roomId, fileId)
       .then((loaded) => {
         if (closedBeforeReady || socket.readyState !== socket.OPEN) {
           if (loaded.connections.size === 0) {
@@ -148,7 +155,7 @@ export class CollabManager {
   }
 
   getLiveContent(fileId: string): string | null {
-    const active = this.docs.get(fileId);
+    const active = this.docs.get(normalizeId(fileId));
     if (!active || active.deleted) {
       return null;
     }
@@ -156,12 +163,14 @@ export class CollabManager {
   }
 
   updateRoomMemberRole(roomId: string, userId: string, newRole: RoomRole) {
+    const normalizedRoomId = normalizeId(roomId);
+    const normalizedUserId = normalizeId(userId);
     for (const active of this.docs.values()) {
-      if (active.roomId !== roomId) {
+      if (active.roomId !== normalizedRoomId) {
         continue;
       }
       for (const conn of active.connections.values()) {
-        if (conn.userId !== userId) {
+        if (conn.userId !== normalizedUserId) {
           continue;
         }
         conn.role = newRole;
@@ -185,12 +194,14 @@ export class CollabManager {
   }
 
   revokeRoomMember(roomId: string, userId: string) {
+    const normalizedRoomId = normalizeId(roomId);
+    const normalizedUserId = normalizeId(userId);
     for (const active of this.docs.values()) {
-      if (active.roomId !== roomId) {
+      if (active.roomId !== normalizedRoomId) {
         continue;
       }
       for (const conn of active.connections.values()) {
-        if (conn.userId === userId) {
+        if (conn.userId === normalizedUserId) {
           conn.socket.close(4403, "Membership revoked");
         }
       }
@@ -198,7 +209,7 @@ export class CollabManager {
   }
 
   closeFileConnections(fileId: string) {
-    const active = this.docs.get(fileId);
+    const active = this.docs.get(normalizeId(fileId));
     if (!active) {
       return;
     }
@@ -240,20 +251,22 @@ export class CollabManager {
   }
 
   private async getOrLoadDoc(roomId: string, fileId: string): Promise<ActiveDoc> {
-    const existing = this.docs.get(fileId);
+    const normalizedRoomId = normalizeId(roomId);
+    const normalizedFileId = normalizeId(fileId);
+    const existing = this.docs.get(normalizedFileId);
     if (existing) {
       return existing;
     }
 
-    const inFlight = this.loadingDocs.get(fileId);
+    const inFlight = this.loadingDocs.get(normalizedFileId);
     if (inFlight) {
       return inFlight;
     }
 
-    const loadPromise = this.createAndHydrateDoc(roomId, fileId).finally(() => {
-      this.loadingDocs.delete(fileId);
+    const loadPromise = this.createAndHydrateDoc(normalizedRoomId, normalizedFileId).finally(() => {
+      this.loadingDocs.delete(normalizedFileId);
     });
-    this.loadingDocs.set(fileId, loadPromise);
+    this.loadingDocs.set(normalizedFileId, loadPromise);
     return loadPromise;
   }
 

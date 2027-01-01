@@ -9,7 +9,7 @@ export type AssignableRoomRole = z.infer<typeof AssignableRoomRoleSchema>;
 export const LanguageSchema = z.enum(["cpp", "python", "java", "javascript"]);
 export type Language = z.infer<typeof LanguageSchema>;
 
-export const UuidSchema = z.string().uuid();
+export const UuidSchema = z.string().uuid().transform((v) => v.toLowerCase());
 
 const SafeFileNameSchema = z
   .string()
